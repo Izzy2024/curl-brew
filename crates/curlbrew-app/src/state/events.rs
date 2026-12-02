@@ -191,14 +191,16 @@ impl AppState {
                 match result {
                     Ok(release) => {
                         self.offered_update = release.clone();
-                        if let Some(release) = release {
-                            self.show_notice(
-                                format!("Curlbrew {} está disponible", release.version),
-                                false,
-                            );
-                        } else if announce {
-                            let version = self.app_version.clone();
-                            self.show_notice(format!("Curlbrew {version} está al día"), false);
+                        if announce {
+                            if let Some(release) = release {
+                                self.show_notice(
+                                    format!("Nueva versión de la app: Curlbrew {}", release.version),
+                                    false,
+                                );
+                            } else {
+                                let version = self.app_version.clone();
+                                self.show_notice(format!("Curlbrew {version} está al día"), false);
+                            }
                         }
                     }
                     Err(message) => {

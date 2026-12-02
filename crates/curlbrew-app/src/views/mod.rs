@@ -16,7 +16,8 @@ use rune::{Color, Cx, El, col, row, text};
 use curlbrew_core::PackageKind;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, IconButton,
+    IconButtonVariant, Kit, Spinner,
 };
 
 use crate::state::{AppState, Section};
@@ -115,36 +116,98 @@ fn sidebar(s: &AppState, k: &Kit) -> El {
                 .build(k)
                 .key("nav-installers"),
         )
+        .footer(sidebar_app_footer(s, k))
         .build(k)
+}
+
+/// Pie dedicado de la barra lateral para la versión y actualización de la propia app Curlbrew.
+/// Así nunca compite visualmente con las actualizaciones de paquetes/dependencias.
+fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
+    let version = s.app_version().to_owned();
+    let updating = s.is_checking_app_update || s.is_updating_app;
+    let content = match &s.offered_update {
+        Some(release) => col()
+            .key("sidebar-app-footer")
+            .w_full()
+            .gap(6.0)
+            .padding(10.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .child(icon_el(&theme::APP, k.c.text_accent, 13.0))
+                    .child(
+                        text(format!("App v{} disponible", release.version))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                Button::new("Actualizar app")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Mini)
+                    .on_press(|s: &mut AppState| s.present_app_update())
+                    .build(k)
+                    .key("sidebar-app-update"),
+            ),
+        None => {
+            let mut top = row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .child(icon_el(&theme::APP, k.c.text_faint, 13.0))
+                .child(
+                    text(format!("Curlbrew v{version}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .truncate(),
+                );
+            if updating {
+                top = top.child(Spinner::new().size(11.0).build(k));
+            }
+            let action_label = if s.is_checking_app_update {
+                "Comprobando…"
+            } else {
+                "Comprobar versión"
+            };
+            col()
+                .key("sidebar-app-footer")
+                .w_full()
+                .items_start()
+                .gap(4.0)
+                .px(6.0)
+                .py(4.0)
+                .child(top)
+                .child(
+                    Button::new(action_label)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Mini)
+                        .on_press(|s: &mut AppState| s.check_for_app_update(true))
+                        .build(k)
+                        .key("sidebar-app-update"),
+                )
+        }
+    };
+    col()
+        .w_full()
+        .gap(8.0)
+        .pt(6.0)
+        .pb(4.0)
+        .child(Divider::horizontal().build(k))
+        .child(content)
 }
 
 // --- barra de herramientas -----------------------------------------------------------------
 
 fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
     let mut actions = row().gap(8.0).center_y();
-    let updating = s.is_checking_app_update || s.is_updating_app;
-    let app_button = match &s.offered_update {
-        Some(release) => Button::new(format!("Actualizar a {}", release.version))
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut AppState| s.present_app_update())
-            .build(k)
-            .key("toolbar-app-update"),
-        None => Button::new(if s.is_checking_app_update {
-            "Buscando…"
-        } else {
-            "Buscar actualización"
-        })
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut AppState| s.check_for_app_update(true))
-        .build(k)
-        .key("toolbar-app-update"),
-    };
-    if updating {
-        actions = actions.child(rune_kit::Spinner::new().size(14.0).build(k));
-    }
-    actions = actions.child(app_button);
     if s.is_busy {
         actions = actions.child(
             Button::new("Detener")

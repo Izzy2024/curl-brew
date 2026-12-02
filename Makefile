@@ -26,8 +26,10 @@ test:
 clippy:
 	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo clippy --workspace --all-targets -- -D warnings
 
+SNAP_SCENE ?= overview
+
 snap:
-	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo run -p curlbrew-app -- --snap "$(SNAP_PATH)"
+	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo run -p curlbrew-app -- --snap "$(SNAP_PATH)" --scene "$(SNAP_SCENE)" --size 1120x760 --settle
 
 # package-app.sh compila el perfil release por sí mismo (CURLBREW_PROFILE=debug
 # para iterar) y firma fuera de Documents antes de copiar a ./Curlbrew.app.

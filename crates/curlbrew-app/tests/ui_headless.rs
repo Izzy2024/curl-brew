@@ -188,6 +188,36 @@ fn the_app_update_dialog_explains_a_copy_that_cannot_be_replaced() {
 }
 
 #[test]
+fn app_update_lives_only_in_the_sidebar_footer() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    assert!(rt.find("toolbar-app-update").is_none(), "no debe salir en la toolbar");
+    assert!(rt.find("overview-app-update").is_none(), "no debe mezclarse en Resumen");
+    assert!(rt.find("overview-self-update").is_none());
+    assert!(rt.find("sidebar-app-footer").is_some());
+    assert!(rt.find("sidebar-app-update").is_some());
+
+    // Cuando aparece una versión nueva de la app, sigue confinada al pie de la barra lateral.
+    rt.update(|s, _| {
+        s.offered_update = Some(curlbrew_core::AppRelease {
+            version: "1.2.0".to_owned(),
+            tag: "v1.2.0".to_owned(),
+            asset_name: "Curlbrew-1.2.0.zip".to_owned(),
+            download_url: "https://github.com/Izzy2024/curl-brew/releases/download/v1.2.0/Curlbrew-1.2.0.zip".to_owned(),
+            notes_url: "https://github.com/Izzy2024/curl-brew/releases/tag/v1.2.0".to_owned(),
+            sha256: None,
+        });
+    });
+    rt.frame(0.0);
+    assert!(rt.find("toolbar-app-update").is_none());
+    assert!(rt.find("overview-app-update").is_none());
+    assert!(rt.find("sidebar-app-update").is_some());
+    let json = rt.accessibility_json().to_string();
+    assert!(json.contains("App v1.2.0 disponible"));
+    assert!(json.contains("Actualizar app"));
+}
+
+#[test]
 fn changing_section_clears_the_filters() {
     let demo = demo::scene("provider");
     let mut rt = runtime(demo.state);

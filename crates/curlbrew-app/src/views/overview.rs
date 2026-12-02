@@ -13,9 +13,7 @@ pub fn overview(s: &AppState, k: &Kit) -> El {
     let mut body = col().w_full().gap(16.0).padding(20.0).child(pending(s, k));
     body = body
         .child(section_label(k, "Gestores en este Mac"))
-        .children(s.snapshots.iter().map(|snapshot| manager_card(s, k, snapshot)))
-        .child(section_label(k, "Curlbrew"))
-        .child(self_update_card(s, k));
+        .children(s.snapshots.iter().map(|snapshot| manager_card(s, k, snapshot)));
     k.scroll_bar(
         col()
             .key("overview")
@@ -187,59 +185,4 @@ fn manager_card(s: &AppState, k: &Kit, snapshot: &ProviderSnapshot) -> El {
             move |s: &mut AppState| s.open_provider(id.clone())
         })
         .child(k.interactive(inner))
-}
-
-fn self_update_card(s: &AppState, k: &Kit) -> El {
-    let version = s.app_version().to_owned();
-    let mut body = col()
-        .w_full()
-        .gap(6.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(icon_el(&theme::APP, k.c.text_base, 16.0))
-                .child(
-                    text(format!("Curlbrew {version}"))
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_base),
-                )
-                .child(rune::el().grow(1.0)),
-        )
-        .child(
-            text("Una release de GitHub reemplaza esta copia; un push a main no llega solo.")
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .wrap(),
-        );
-    body = match &s.offered_update {
-        Some(release) => body
-            .child(
-                text(format!("Disponible {}", release.version))
-                    .font(k.ty.ui)
-                    .color(k.c.text_accent),
-            )
-            .child(
-                Button::new(format!("Actualizar a {}", release.version))
-                    .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut AppState| s.present_app_update())
-                    .build(k)
-                    .key("overview-app-update"),
-            ),
-        None => body.child(
-            Button::new(if s.is_checking_app_update {
-                "Buscando…"
-            } else {
-                "Buscar actualización"
-            })
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut AppState| s.check_for_app_update(true))
-            .build(k)
-            .key("overview-app-update"),
-        ),
-    };
-    card(k).key("overview-self-update").child(body)
 }
