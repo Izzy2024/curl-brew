@@ -8,6 +8,10 @@ The idea comes from [BrewUI](https://github.com/Homebrew/brewui): a window for p
 
 The code is independent. BrewUI is AGPL and this project does not reuse its code.
 
+Curlbrew 1.0.0 is written in **Rust** with the interface rendered on the GPU by [Rune](https://github.com/anomalyco/rune). The whole workspace compiles with `#![forbid(unsafe_code)]`, and the command runner, ordering, progress parsing and update validation are plain, testable Rust with no shell in sight.
+
+Further reading: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
+
 <p align="center">
   <img src="Resources/AppIcon.png" width="128" alt="Curlbrew icon">
 </p>
@@ -16,7 +20,7 @@ The code is independent. BrewUI is AGPL and this project does not reuse its code
 
 - macOS 14 (Sonoma) or later
 - **Apple Silicon** (M1–M5). The binary is arm64; there is no Intel slice.
-- Command Line Tools or Xcode. This machine builds with the Command Line Tools alone.
+- To build from source: a Rust toolchain (`rustup`; this machine builds with rustc 1.100).
 
 ## Install
 
@@ -32,31 +36,31 @@ xattr -dr com.apple.quarantine /Applications/Curlbrew.app
 
 A push to `main` does not update anyone who already installed Curlbrew. The installed copy only changes when a [release](https://github.com/Izzy2024/curl-brew/releases/latest) exists with a `vX.Y.Z` tag higher than its own, plus the `Curlbrew-X.Y.Z.zip` asset.
 
-The version the bundle carries today, when no other is passed, is `0.1.0`. The first release the public can install must be higher, for example `v0.2.0`. An older copy without the update button will not notice on its own: that first release has to be installed by hand.
+The validation is the same one the Swift versions used, so an installed 0.3.x updates to 1.0.0 without reinstalling by hand: releases are fetched from `releases/latest`, drafts and prereleases are ignored, the tag must be `v` plus exactly three numbers, and the asset must be the zip of **this repository's** release — its URL is checked character by character, with no userinfo, query or fragment.
 
 ### If you already have it in Applications
 
 1. Open **Curlbrew** from `/Applications`, not from the download folder. If macOS opened it in quarantine, move it to Applications and open it from there.
 2. On launch it checks the latest release. There is also **Check for Update** in the toolbar and in Overview.
 3. If there is a newer version, the button becomes **Update to X.Y.Z**. The sheet shows the zip URL.
-4. **Update** downloads that zip, checks it contains `Curlbrew.app` with identifier `app.curlbrew.macos` and that version, on arm64, replaces the running copy and reopens it.
+4. **Update** downloads that zip, verifies its SHA-256 digest when the release publishes one, checks it contains `Curlbrew.app` with identifier `app.curlbrew.macos`, executable `Curlbrew` and that version, on arm64, replaces the running copy and reopens it.
 
-The log at the bottom records the commands (`ditto`, `lipo`, `xattr`). If GitHub has no releases yet, the notice says no version has been published.
+The log at the bottom records the commands (`ditto`, `lipo`, `codesign`, `xattr`). If GitHub has no releases yet, the notice says no version has been published.
 
 ### How to publish it
 
 The change must be in the commit you tag. Then:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
-The tag must be `v` plus three numbers (`v0.2.0`). `v0.2` or `v0.2.0-beta` neither trigger the workflow nor get offered by the app. The number must be higher than the installed copies: `0.10.0` is higher than `0.9.0`.
+The tag must be `v` plus three numbers (`v1.0.0`). `v1.0` or `v1.0.0-beta` neither trigger the workflow nor get offered by the app. The number must be higher than the installed copies: `0.10.0` is higher than `0.9.0`.
 
-That runs `.github/workflows/release.yml` on an arm64 Mac. The workflow builds with `CURLBREW_VERSION` set to the tag, signs the app and publishes the release, including the `Curlbrew-0.2.0.zip` that the **Update** button downloads.
+That runs `.github/workflows/release.yml` on an arm64 Mac. The workflow runs the test suite, builds with `CURLBREW_VERSION` set to the tag, signs the app and publishes the release, including the `Curlbrew-1.0.0.zip` that the **Update** button downloads.
 
-The bundle version comes from the tag. Locally, `make app` takes the version from the latest git tag (`v0.3.1` gives `0.3.1`). To try another number: `CURLBREW_VERSION=0.2.0 make app`.
+The bundle version comes from the tag. Locally, `make app` takes the version from the latest git tag (`v0.3.1` gives `0.3.1`). To try another number: `CURLBREW_VERSION=1.0.0 make app`.
 
 The signature is still ad-hoc. Whoever receives the update trusts this repository's release, not an Apple notarization.
 
@@ -66,15 +70,17 @@ The signature is still ad-hoc. Whoever receives the update trusts this repositor
 git clone https://github.com/Izzy2024/curl-brew.git
 cd curl-brew
 
-make test     # tests
+make test     # cargo test --workspace
+make clippy   # cargo clippy --workspace --all-targets -- -D warnings
 make app      # builds and signs Curlbrew.app
+make snap     # regenerates the headless UI captures
 
 open Curlbrew.app
 ```
 
-`make` builds into `/tmp/curlbrew-build`. The project folder may live on a volume that stamps Finder metadata onto directories, and `codesign` rejects the test bundle if `.build` stays there.
+Builds always use a `CARGO_TARGET_DIR` under `/tmp` (the Makefile defaults to `/tmp/curlbrew-build`). The project folder may live on a volume that stamps Finder metadata onto build directories, and `codesign` rejects bundles that stay there; `/tmp` is a normal volume and it also keeps several parallel checkouts from fighting over one target directory.
 
-The interface is SwiftUI, but without `@State` or `@Bindable`: the Command Line Tools do not include the `SwiftUIMacros` plugin. State lives in `AppModel`.
+The interface is rendered by Rune (`rune`, `rune-kit`, `rune-mac`): GPU-drawn views, no Xcode project, no SwiftUI. The same screens are tested headless — without opening a window — through Rune's `Runtime`, snapshot and accessibility APIs.
 
 ## What it manages
 
@@ -99,36 +105,43 @@ Each manager's list opens sorted **updates first**: anything with a new version 
 - Toolbar filters: **Updates only**, **Sort** (updates first, name, version) and **Kind** (formula, cask, global).
 - Search looks at name and summary. Switching managers resets the filters so the list is never left empty.
 
-The ordering lives in `CellarCore/PackageOrdering.swift` and is tested without UI in `Tests/CellarCoreTests/CoreTests.swift`. Version comparison is numeric per component: `1.10.0` is higher than `1.9.2`.
+The ordering lives in `crates/curlbrew-core/src/ordering.rs` and is tested without UI in `crates/curlbrew-core/tests/core_tests.rs`, including `proptest` properties. Version comparison is numeric per component: `1.10.0` is higher than `1.9.2`.
 
 ## Security
 
 Nothing runs blindly:
 
-- Commands are built as `argv`, with no `zsh -c`. A package name is never interpreted as shell.
-- `curl` installers go through `AllowlistedShellRunner`, which only accepts the exact lines in `CurlCatalog`.
-- Before running, a confirmation sheet shows the full command, with an option to copy it.
+- The whole workspace compiles with `#![forbid(unsafe_code)]`: no `unsafe`, in any crate.
+- Commands are built as `argv`, with no `zsh -c`. `ProcessCommandRunner` refuses to launch a shell and never interprets a package name as one.
+- Package-manager commands run inside a private user-owned `0700` directory, so a tool walking upward looking for `package.json` or `.npmrc` cannot reach your project.
+- `curl` installers go through `AllowlistedShellRunner`, which only accepts the exact lines in `CurlCatalog`; any other script is rejected before launch.
+- Before running, a mandatory confirmation sheet shows the full command, with an option to copy it.
 - Operations can be **stopped**; the bottom log shows live download progress bars (in both the log and UI) and includes **Copy** and **Clear** actions.
+- The update feed validates the release payload, the zip name, its exact URL and the bundle identity; the SHA-256 digest, when present, is checked before replacing the app.
+- The Rune interface is exercised by headless UI tests (snapshots, view trees, `accessibility_json()`), so the confirmation dialog itself is under test without a window.
 
 ## Layout
 
 ```
-Sources/
-  CellarCore/        models, binary locator, argv runner, ordering and filters
-  CellarProviders/   Homebrew, npm, pnpm, bun and the curl installer catalog
-  CurlbrewApp/       SwiftUI interface and AppModel
-Tests/               Core and Providers tests, with real fixtures from each CLI
-Scripts/             package-app.sh (bundle + signing)
-.github/workflows/   release.yml publishes a release when tagging vX.Y.Z
-Resources/           app icon
-docs/                implementation plan
+crates/
+  curlbrew-core/        models, binary locator, argv runner (PTY), ordering, progress parsing, update feed
+  curlbrew-providers/    Homebrew, npm, pnpm, bun and the allowlisted curl installer catalog
+  curlbrew-app/          Rune interface and AppModel
+Tests/Fixtures/          real CLI output captured from each manager
+Scripts/                 package-app.sh (bundle + signing), package-dmg.sh
+.github/workflows/       release.yml publishes a release when tagging vX.Y.Z
+Resources/               app icon
+docs/migration/          baseline.md (Swift line before the port), rune-pin.md (Rune dependency pin)
+Sources/, Tests/         Swift sources kept as the 1:1 reference for the Rust port
 ```
 
 | Module | Responsibility |
 | --- | --- |
-| `CellarCore` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `AppUpdateFeed`, `BinaryLocator`, `ProcessCommandRunner` |
-| `CellarProviders` | one `PackageProvider` per manager; `CurlCatalog` for the installers |
-| `CurlbrewApp` | `RootView` (sidebar), `ProviderBrowser`, `InstallerBrowser`, `AppModel` (state and operations) |
+| `curlbrew-core` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `VersionText`, `BinaryLocator`, `ProcessCommandRunner` (PTY + `CancelToken`), `ProgressParser`, `AppUpdateFeed`, `UpgradeBatch` |
+| `curlbrew-providers` | one `PackageProvider` per manager; `ProviderCatalog`; `CurlCatalog` with `AllowlistedShellRunner` for the official installers |
+| `curlbrew-app` | `RootView` (sidebar), `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, `AppModel` (state and operations) |
+
+The Rust port was written 1:1 against the Swift sources that stay under `Sources/` as reference; `docs/migration/baseline.md` captures the line the port started from. The architecture, concurrency model and testing setup are documented in [DOCUMENTATION.md](DOCUMENTATION.md).
 
 ## Credits
 
