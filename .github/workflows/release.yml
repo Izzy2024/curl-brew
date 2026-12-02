@@ -11,30 +11,64 @@ permissions:
 jobs:
   release:
     runs-on: macos-15
+    env:
+      # Fuera del workspace, igual que en local: ni FinderInfo ni rutas largas
+      # de Documents interfieren con codesign.
+      CARGO_TARGET_DIR: /tmp/curlbrew-cargo-target
+      BUILD_PATH: /tmp/curlbrew-cargo-target
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7.0.1
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # Rune se compila desde git y arrastra wgpu/naga: cachear el registro,
+      # los checkouts de git y el target ahorra la mayor parte del tiempo.
+      - name: Cachear Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
 
       - name: Probar
         run: make test
 
-      - name: Compilar
+      - name: Clippy
+        run: make clippy
+
+      - name: Compilar y empaquetar
         env:
           CURLBREW_VERSION: ${{ github.ref_name }}
         run: make app
 
-      - name: Comprobar la versión
+      - name: Comprobar versión, arquitectura y firma
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           built=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Curlbrew.app/Contents/Info.plist)
-          test "$built" = "$version"
+          test "$built" = "$version" || { echo "Info.plist dice '$built' y el tag '$version'" >&2; exit 1; }
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Curlbrew.app/Contents/Info.plist)" = "app.curlbrew.macos"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Curlbrew.app/Contents/Info.plist)" = "Curlbrew"
+          arch=$(lipo -archs Curlbrew.app/Contents/MacOS/Curlbrew)
+          test "$arch" = "arm64" || { echo "el binario es '$arch' y Curlbrew solo publica arm64" >&2; exit 1; }
+          # Copia limpia en /tmp: sin FinderInfo de por medio, --strict debe pasar.
+          clean=$(mktemp -d)
+          trap 'rm -rf "$clean"' EXIT
+          ditto Curlbrew.app "$clean/Curlbrew.app"
+          xattr -cr "$clean/Curlbrew.app"
+          codesign --verify --deep --strict "$clean/Curlbrew.app"
 
       - name: Empaquetar
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           ditto -c -k --keepParent Curlbrew.app "dist/Curlbrew-${version}.zip"
           shasum -a 256 "dist/Curlbrew-${version}.zip" > "dist/Curlbrew-${version}.zip.sha256"
           hdiutil create -volname Curlbrew -srcfolder Curlbrew.app -ov -format UDZO "dist/Curlbrew-${version}.dmg"
+          ls -lh dist
 
       - name: Publicar
         env:
