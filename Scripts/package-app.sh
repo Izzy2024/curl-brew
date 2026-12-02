@@ -1,24 +1,45 @@
 #!/bin/zsh
+# Empaqueta el binario Rust de Curlbrew en un `Curlbrew.app` firmado ad-hoc.
+#
+#   ./Scripts/package-app.sh                        -> Curlbrew.app (release)
+#   CURLBREW_PROFILE=debug ./Scripts/package-app.sh -> iteración rápida
+#   CURLBREW_VERSION=1.2.3 ./Scripts/package-app.sh -> versión explícita
+#
+# `BUILD_PATH` es el `CARGO_TARGET_DIR` (por defecto /tmp, nunca Documents: su
+# proveedor de archivos estampa FinderInfo y codesign rechaza el bundle).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-build="${BUILD_PATH:-/tmp/curlbrew-build}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
-swift build --package-path "$root" --arch arm64 --build-path "$build"
 
-binary=""
-for candidate in \
-  "$build/debug/Curlbrew" \
-  "$build/arm64-apple-macosx/debug/Curlbrew" \
-  "$build/out/Products/Debug/Curlbrew"
-do
-  if [[ -x "$candidate" ]]; then
-    binary=$candidate
-    break
-  fi
-done
-if [[ -z "$binary" ]]; then
-  echo "no está el binario de Curlbrew" >&2
+build="${BUILD_PATH:-/tmp/curlbrew-cargo-target}"
+export CARGO_TARGET_DIR="$build"
+
+# `debug` compila sin optimizar para iterar; cualquier otro perfil se pasa tal
+# cual a cargo (p. ej. CURLBREW_PROFILE=release-fast con un [profile] propio).
+profile="${CURLBREW_PROFILE:-release}"
+case "$profile" in
+  release)
+    cargo_args=(--release)
+    profile_dir="release"
+    ;;
+  debug)
+    cargo_args=()
+    profile_dir="debug"
+    ;;
+  *)
+    cargo_args=(--profile "$profile")
+    profile_dir="$profile"
+    ;;
+esac
+
+cargo build "${cargo_args[@]}" -p curlbrew-app --manifest-path "$root/Cargo.toml"
+
+# [[bin]] del crate se llama Curlbrew, así que cargo deja el ejecutable con ese
+# nombre en el directorio del perfil.
+binary="$CARGO_TARGET_DIR/$profile_dir/Curlbrew"
+if [[ ! -x "$binary" ]]; then
+  echo "no está el binario de Curlbrew en $binary" >&2
   exit 1
 fi
 
@@ -97,10 +118,16 @@ if [[ -f "$icon_src" ]]; then
 fi
 
 xattr -cr "$app"
-codesign --force --sign - "$app"
+codesign --force --deep --sign - "$app"
+
+# La firma ad-hoc con firma profunda se comprueba en /tmp, donde no hay
+# FinderInfo, antes de copiar el bundle al repo.
+codesign --verify --deep --strict "$app"
 
 rm -rf "$final"
 ditto "$app" "$final"
 xattr -cr "$final"
+# Sin --strict aquí: el proveedor de archivos de Documents puede volver a
+# estampar com.apple.FinderInfo justo después de copiar.
 codesign --verify "$final"
 echo "$final"
