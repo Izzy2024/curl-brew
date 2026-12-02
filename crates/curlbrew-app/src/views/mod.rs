@@ -252,6 +252,32 @@ pub(crate) fn command_box(k: &Kit, command: &str) -> El {
     )
 }
 
+/// Tarjeta con un comando exacto a la vista y su botón de copiar.
+pub(crate) fn command_card(k: &Kit, title: &str, command: &str, key: &str) -> El {
+    let command = command.to_owned();
+    card(k)
+        .key(format!("{key}-card"))
+        .items_start()
+        .gap(6.0)
+        .child(
+            text(title.to_owned())
+                .font(k.ty.caption())
+                .color(k.c.text_faint),
+        )
+        .child(command_box(k, &command))
+        .child(
+            Button::new("Copiar comando")
+                .icon(&theme::COPY)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Mini)
+                .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                    s.copy_text(tx, command.clone(), "Comando copiado");
+                })
+                .build(k)
+                .key(key.to_owned()),
+        )
+}
+
 /// Etiqueta y valor en una línea, con el valor a la derecha.
 pub(crate) fn field_row(k: &Kit, label: &str, value: &str) -> El {
     row()

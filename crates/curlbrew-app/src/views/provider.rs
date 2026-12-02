@@ -5,7 +5,7 @@ use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Spinner, Switch, TextInput};
 
 use super::{
-    DETAIL_WIDTH, card, command_box, empty_state, field_row, icon_el, kind_badge, kind_title,
+    DETAIL_WIDTH, command_card, empty_state, field_row, icon_el, kind_badge, kind_title,
     section_label, upgrade_badge,
 };
 use crate::state::AppState;
@@ -369,7 +369,7 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
     if s.upgrade_for(&package.id).is_some()
         && let Some(preview) = s.preview(package, true)
     {
-        body = body.child(command_preview(
+        body = body.child(command_card(
             k,
             "Actualizar ejecutaría",
             &preview,
@@ -377,7 +377,7 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
         ));
     }
     if let Some(preview) = s.preview(package, false) {
-        body = body.child(command_preview(
+        body = body.child(command_card(
             k,
             "Desinstalar ejecutaría",
             &preview,
@@ -431,28 +431,4 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
         .min_h(0.0),
     )
     .child(actions)
-}
-
-fn command_preview(k: &Kit, title: &str, command: &str, key: &str) -> El {
-    let command = command.to_owned();
-    card(k)
-        .items_start()
-        .gap(6.0)
-        .child(
-            text(title.to_owned())
-                .font(k.ty.caption())
-                .color(k.c.text_faint),
-        )
-        .child(command_box(k, &command))
-        .child(
-            Button::new("Copiar comando")
-                .icon(&theme::COPY)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Mini)
-                .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
-                    s.copy_text(tx, command.clone(), "Comando copiado");
-                })
-                .build(k)
-                .key(key.to_owned()),
-        )
 }

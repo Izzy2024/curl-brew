@@ -15,6 +15,7 @@ mod actions;
 mod backend;
 mod events;
 mod model;
+mod operations;
 mod queries;
 
 pub use model::{
