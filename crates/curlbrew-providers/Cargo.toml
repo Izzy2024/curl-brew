@@ -1,0 +1,18 @@
+[package]
+name = "curlbrew-providers"
+description = "Homebrew, npm, pnpm, bun providers and the allowlisted curl installer catalog."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+curlbrew-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+plist = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

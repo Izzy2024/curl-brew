@@ -1,0 +1,24 @@
+[package]
+name = "curlbrew-app"
+description = "Curlbrew desktop GUI powered by Rune."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "Curlbrew"
+path = "src/main.rs"
+
+[dependencies]
+curlbrew-core = { workspace = true }
+curlbrew-providers = { workspace = true }
+rune = { workspace = true, default-features = true }
+rune-kit = { workspace = true, default-features = false }
+rune-mac = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+ureq = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/curlbrew-core",
+    "crates/curlbrew-providers",
+    "crates/curlbrew-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+curlbrew-core = { path = "crates/curlbrew-core" }
+curlbrew-providers = { path = "crates/curlbrew-providers" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+plist = "1"
+sha2 = "0.10"
+ureq = "3"
+nix = { version = "0.30", features = ["term", "signal", "process", "fs"] }
+proptest = "1"
+tempfile = "3"
+
+# Rune is pre-release: every Rune line (dependencies and [patch.crates-io]) must share this
+# exact URL and rev. To bump, read Rune's root Cargo.toml at the new rev and copy its
+# [patch.crates-io] list (see docs/migration/rune-pin.md).
+rune = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "471a69c1e71fb07a9ebd4541e57554a7d055466c" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
