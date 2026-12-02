@@ -2,6 +2,24 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.0.0] - 2026-12-02
+
+### Changed
+- **Reescritura completa a Rust + Rune.** La app deja de ser un paquete SwiftPM con interfaz SwiftUI y pasa a ser un workspace de Rust (`cargo`, edición 2024) con la UI renderizada por GPU mediante `rune`, `rune-kit` y `rune-mac`. Las fuentes Swift quedan bajo `Sources/` como referencia 1:1 del port; `docs/migration/baseline.md` captura la línea de partida.
+- Todo el workspace compila con `#![forbid(unsafe_code)]`: cero `unsafe` en los tres crates.
+- Tres crates con responsabilidades separadas: `curlbrew-core` (modelos, localizador de binarios, ejecutor `argv` con PTY vía `nix`, orden y filtros, parser de progreso, feed de actualizaciones), `curlbrew-providers` (Homebrew, npm, pnpm, bun y el catálogo `CurlCatalog` con `AllowlistedShellRunner`) y `curlbrew-app` (interfaz Rune y `AppModel`).
+- Concurrencia sin `tokio`: hilos de trabajo `std::thread`, canales `mpsc`, token de `generation` para descartar refrescos desfasados y `CancelToken` para detener procesos en marcha.
+- UI probada en modo headless con el `Runtime` de Rune: snapshots, árboles de vistas y `accessibility_json()`, sin abrir ventana.
+
+### Added
+- Suite de tests Rust: 35 tests de integración en `curlbrew-core` (27 portados 1:1 de `CoreTests.swift`, 5 de cancelación/argv vacío, 3 propiedades `proptest`) y 24 tests de `curlbrew-providers` contra los fixtures reales de `Tests/Fixtures/`.
+- Propiedades `proptest`: seguridad de `PackageName::is_valid`, leyes de orden de `VersionText::compare` (reflexiva, antisimétrica, numérica) y entrecomillado de `PlannedCommand::display`.
+- Objetivos `make clippy` (0 warnings con `-D warnings`) y `make snap` (capturas headless), junto a `make test` y `make app`; las compilaciones usan `CARGO_TARGET_DIR` bajo `/tmp`.
+
+### Security
+- Mismas garantías que 0.3.x, ahora verificadas por la suite: `argv` directo sin shell, rechazo de intérpretes en `ProcessCommandRunner`, directorio aislado `0700`, allowlist exacta para los instaladores `curl` y confirmación obligatoria.
+- El auto-updater de Rust es 100% compatible con las releases de las versiones Swift anteriores: una 0.3.x instalada se actualiza a 1.0.0 con el mismo flujo seguro (tag estricto `vX.Y.Z`, zip `Curlbrew-X.Y.Z.zip` de este repositorio, digest SHA-256, identificador de bundle, `lipo`, `codesign`, `xattr`).
+
 ## [0.3.3] - 2026-11-23
 
 ### Fixed
