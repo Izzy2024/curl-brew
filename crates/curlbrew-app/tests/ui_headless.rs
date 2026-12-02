@@ -10,7 +10,7 @@
 mod demo;
 // `AppState::setup` solo lo usa `main` (el arranque real); aquí se inyecta el estado ya poblado.
 #[allow(dead_code)]
-#[path = "../src/state.rs"]
+#[path = "../src/state/mod.rs"]
 mod state;
 #[path = "../src/theme.rs"]
 mod theme;
