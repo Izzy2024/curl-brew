@@ -122,6 +122,42 @@ impl AppState {
         ));
     }
 
+    /// Propone actualizar de golpe todas las actualizaciones pendientes de todos los gestores,
+    /// manteniendo un comando por paquete para que un fallo no aborte el resto.
+    pub fn propose_upgrade_all_managers(&mut self) {
+        let mut commands = Vec::new();
+        for (provider_id, upgrades) in self.pending_upgrades() {
+            let Ok(p) = self.provider_or_error(&provider_id) else {
+                continue;
+            };
+            let packages: Vec<InstalledPackage> = upgrades
+                .iter()
+                .map(|u| {
+                    InstalledPackage::new(
+                        u.name.clone(),
+                        u.installed_version.clone(),
+                        u.provider.clone(),
+                        u.kind,
+                    )
+                })
+                .collect();
+            commands.extend(p.plan_upgrade_commands(&packages));
+        }
+        if commands.is_empty() {
+            self.fail("No hay actualizaciones pendientes");
+            return;
+        }
+        let warning = (commands.len() > 1).then(|| {
+            "Si un paquete falla, se continúa con el siguiente.".to_owned()
+        });
+        let title = if commands.len() == 1 {
+            "Actualizar todo (1 paquete)".to_owned()
+        } else {
+            format!("Actualizar todo ({} paquetes)", commands.len())
+        };
+        self.pending = Some(PendingOperation::batch(title, commands, warning));
+    }
+
     pub fn propose_script(&mut self, installer: &CurlInstaller) {
         match CurlCatalog::plan(installer) {
             Some(command) => {

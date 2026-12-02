@@ -218,6 +218,59 @@ fn app_update_lives_only_in_the_sidebar_footer() {
 }
 
 #[test]
+fn global_upgrade_all_proposes_every_manager_at_once() {
+    let demo = demo::scene("overview");
+    let runner = demo.runner.clone();
+    let mut rt = runtime(demo.state);
+    assert!(rt.find("upgrade-all-global").is_some());
+
+    click(&mut rt, "upgrade-all-global");
+
+    let pending = rt
+        .state
+        .pending
+        .as_ref()
+        .expect("el botón global tiene que abrir la confirmación");
+    assert_eq!(pending.commands.len(), 3, "btop + ffmpeg + typescript");
+    assert_eq!(pending.title, "Actualizar todo (3 paquetes)");
+    assert!(pending.warning.is_some());
+    assert!(runner.ran().is_empty(), "nunca ejecuta antes de confirmar");
+}
+
+#[test]
+fn manager_load_error_is_copyable_and_extracts_brew_trust_commands() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    let err = "Error: Refusing to load cask nikitabobko/tap/aerospace from untrusted tap nikitabobko/tap.\nRun `brew trust --cask nikitabobko/tap/aerospace` or `brew trust nikitabobko/tap` to trust it.";
+    rt.update(move |s, _| {
+        if let Some(brew) = s
+            .snapshots
+            .iter_mut()
+            .find(|snap| snap.id == ProviderId::homebrew())
+        {
+            brew.load_error = Some(err.to_owned());
+        }
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("manager-error-homebrew").is_some());
+    assert!(rt.find("manager-error-copy-homebrew").is_some());
+    assert!(rt.find("manager-error-cmd-homebrew-0").is_some());
+    assert!(rt.find("manager-error-cmd-homebrew-1").is_some());
+
+    // Pulsar copiar error no navega fuera de Resumen.
+    click(&mut rt, "manager-error-copy-homebrew");
+    assert!(matches!(rt.state.section, state::Section::Overview));
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.text.contains("Error copiado"))
+    );
+}
+
+#[test]
 fn changing_section_clears_the_filters() {
     let demo = demo::scene("provider");
     let mut rt = runtime(demo.state);

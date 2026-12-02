@@ -27,20 +27,31 @@ pub fn overview(s: &AppState, k: &Kit) -> El {
 
 fn pending(s: &AppState, k: &Kit) -> El {
     let groups = s.pending_upgrades();
+    let total = s.total_upgrade_count();
     let mut block = col().w_full().gap(10.0);
     let mut header = row()
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(section_label(
-            k,
-            format!(
-                "Actualizaciones pendientes · {}",
-                s.total_upgrade_count()
-            ),
-        ));
+        .child(
+            text(format!("ACTUALIZACIONES PENDIENTES · {total}"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint),
+        );
     if s.is_checking_upgrades {
         header = header.child(Spinner::new().size(12.0).build(k));
+    }
+    header = header.child(rune::el().grow(1.0));
+    if !groups.is_empty() {
+        header = header.child(
+            Button::new(format!("Actualizar todo ({total})"))
+                .icon(&theme::UPDATE)
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.propose_upgrade_all_managers())
+                .build(k)
+                .key("upgrade-all-global"),
+        );
     }
     block = block.child(header);
     if groups.is_empty() {
@@ -139,8 +150,15 @@ fn upgrade_row(s: &AppState, k: &Kit, upgrade: &PackageUpgrade) -> El {
 fn manager_card(s: &AppState, k: &Kit, snapshot: &ProviderSnapshot) -> El {
     let id = snapshot.id.clone();
     let upgrades = s.upgrade_count(&id);
-    let mut inner = col().w_full().gap(4.0);
-    inner = inner
+    let clickable = col()
+        .w_full()
+        .gap(4.0)
+        .role("button")
+        .label(format!("Abrir {}", snapshot.name))
+        .on_press({
+            let id = id.clone();
+            move |s: &mut AppState| s.open_provider(id.clone())
+        })
         .child(
             row()
                 .w_full()
@@ -161,28 +179,94 @@ fn manager_card(s: &AppState, k: &Kit, snapshot: &ProviderSnapshot) -> El {
                 .color(k.c.text_muted)
                 .wrap(),
         );
+    let mut box_el = card(k)
+        .key(format!("manager-{}", id.as_str()))
+        .child(k.interactive(clickable));
     if let Some(error) = &snapshot.load_error {
-        inner = inner.child(
-            row()
-                .gap(6.0)
-                .items_start()
-                .child(icon_el(&theme::WARNING, k.c.danger.fg, 12.0))
-                .child(
-                    text(error.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.danger.fg)
-                        .wrap()
-                        .grow(1.0),
-                ),
+        box_el = box_el.child(manager_error_box(k, &id, error));
+    }
+    box_el
+}
+
+/// Caja de error seleccionable y copiable fuera del área clicable de la tarjeta del gestor,
+/// con botón directo para copiar el error completo o los comandos sugeridos (p. ej. `brew trust`).
+fn manager_error_box(k: &Kit, id: &ProviderId, error: &str) -> El {
+    let full_error = error.to_owned();
+    let suggested = extract_suggested_commands(error);
+    let mut actions = col().w_full().items_start().gap(6.0).child(
+        Button::new("Copiar error")
+            .icon(&theme::COPY)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Mini)
+            .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                s.copy_text(tx, full_error.clone(), "Error copiado al portapapeles");
+            })
+            .build(k)
+            .key(format!("manager-error-copy-{}", id.as_str())),
+    );
+    for (idx, cmd) in suggested.into_iter().take(2).enumerate() {
+        let label = format!("Copiar `{cmd}`");
+        actions = actions.child(
+            Button::new(label)
+                .icon(&theme::COPY)
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Mini)
+                .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                    s.copy_text(tx, cmd.clone(), "Comando copiado al portapapeles");
+                })
+                .build(k)
+                .key(format!("manager-error-cmd-{}-{idx}", id.as_str())),
         );
     }
-    card(k)
-        .key(format!("manager-{}", id.as_str()))
-        .role("button")
-        .label(format!("Abrir {}", snapshot.name))
-        .on_press({
-            let id = id.clone();
-            move |s: &mut AppState| s.open_provider(id.clone())
-        })
-        .child(k.interactive(inner))
+    col()
+        .key(format!("manager-error-{}", id.as_str()))
+        .w_full()
+        .gap(8.0)
+        .padding(10.0)
+        .radius(k.radius.md)
+        .fill(k.c.danger.bg)
+        .border(1.0, k.c.danger.fg.alpha(0.28))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_start()
+                .child(icon_el(&theme::WARNING, k.c.danger.fg, 13.0))
+                .child(
+                    text(error.to_owned())
+                        .font(k.ty.mono)
+                        .color(k.c.danger.fg)
+                        .selectable(true)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink(),
+                ),
+        )
+        .child(actions)
+}
+
+/// Extrae comandos entre acentos graves (como `` `brew trust --cask ...` ``) de un mensaje de error.
+fn extract_suggested_commands(error: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut rest = error;
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        let candidate = after[..end].trim();
+        if (candidate.starts_with("brew ")
+            || candidate.starts_with("npm ")
+            || candidate.starts_with("pnpm ")
+            || candidate.starts_with("bun ")
+            || candidate.starts_with("sudo "))
+            && !candidate.contains('\n')
+            && !candidate.contains('\r')
+            && !commands.iter().any(|seen| seen == candidate)
+        {
+            commands.push(candidate.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    commands
 }
