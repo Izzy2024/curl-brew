@@ -1,0 +1,348 @@
+//! La ventana de Curlbrew: barra lateral, panel principal, registro y diálogos.
+//!
+//! El árbol se construye entero en cada fotograma a partir de [`AppState`]; las claves estables
+//! (`.key(..)`) conservan la identidad de cada fila entre fotogramas, y los manejadores solo
+//! encolan cambios (`&mut AppState`) que se aplican entre fotogramas.
+
+mod dialogs;
+mod installers;
+mod log;
+mod overview;
+mod provider;
+
+pub use dialogs::dialogs;
+
+use rune::{Color, Cx, El, col, row, text};
+use curlbrew_core::PackageKind;
+use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection, SidebarToggle, SplitView, Toolbar};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+};
+
+use crate::state::{AppState, Section};
+use crate::theme;
+
+/// Vista raíz: cuerpo más capas de superposición.
+pub fn app(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let k = theme::kit(s.is_dark(cx.system_dark()));
+    let mut layer = Vec::new();
+    let body = window(s, &k, cx);
+    dialogs(s, &k, &mut layer);
+    rune_kit::root(body, layer)
+}
+
+fn window(s: &AppState, k: &Kit, cx: &mut Cx<AppState>) -> El {
+    let main = col()
+        .key("main-pane")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(notice_banner(s, k))
+        .child(content(s, k).grow(1.0).min_h(0.0))
+        .child(log::log_panel(s, k));
+    SplitView::new(main)
+        .sidebar(&s.sidebar, |s: &mut AppState| &mut s.sidebar, sidebar(s, k))
+        .toolbar(toolbar(s, k))
+        .titlebar_inset(cx.titlebar_inset())
+        .frame_inset(8.0)
+        .toolbar_in_panel()
+        .sidebar_padding(12.0, 4.0)
+        .sidebar_toggle(
+            SidebarToggle::new()
+                .size(ControlSize::Large)
+                .past_lights(16.0)
+                .edge(18.0)
+                .gap(4.0)
+                .in_header()
+                .unread(s.total_upgrade_count() > 0),
+        )
+        .reduced_motion(cx.is_reduced_motion())
+        .build(k)
+        .fill(k.c.bg_base)
+}
+
+fn content(s: &AppState, k: &Kit) -> El {
+    match &s.section {
+        Section::Overview => overview::overview(s, k),
+        Section::Provider(id) => provider::provider(s, k, id),
+        Section::Installers => installers::installers(s, k),
+    }
+}
+
+// --- barra lateral -------------------------------------------------------------------------
+
+fn sidebar(s: &AppState, k: &Kit) -> El {
+    let total = s.total_upgrade_count();
+    let mut summary = SidebarRow::new("Resumen")
+        .icon(&theme::OVERVIEW)
+        .height(32.0)
+        .selected(matches!(s.section, Section::Overview))
+        .on_select(|s: &mut AppState, _| s.select_section(Section::Overview));
+    if total > 0 {
+        summary = summary.badge(total.to_string());
+    }
+    let session = SidebarSection::new("Gestores").key("nav-managers");
+    let mut managers = session;
+    for (id, name) in s.entries() {
+        let count = s.upgrade_count(&id);
+        let mut row = SidebarRow::new(name)
+            .icon(theme::provider_icon(id.as_str()))
+            .height(32.0)
+            .selected(matches!(&s.section, Section::Provider(current) if *current == id))
+            .on_select({
+                let id = id.clone();
+                move |s: &mut AppState, _| s.open_provider(id.clone())
+            });
+        if count > 0 {
+            row = row.badge(count.to_string());
+        }
+        managers = managers.row(row.build(k).key(format!("nav-{}", id.as_str())));
+    }
+    Sidebar::new()
+        .label("Curlbrew")
+        .inset(0.0)
+        .header_gap(3.0)
+        .header_padding(2.0, 10.0)
+        .row_gap(2.0)
+        .header(summary.build(k).key("nav-overview"))
+        .section(managers)
+        .child(
+            SidebarRow::new("Instaladores")
+                .icon(&theme::INSTALLERS)
+                .height(32.0)
+                .selected(matches!(s.section, Section::Installers))
+                .on_select(|s: &mut AppState, _| s.select_section(Section::Installers))
+                .build(k)
+                .key("nav-installers"),
+        )
+        .build(k)
+}
+
+// --- barra de herramientas -----------------------------------------------------------------
+
+fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
+    let mut actions = row().gap(8.0).center_y();
+    let updating = s.is_checking_app_update || s.is_updating_app;
+    let app_button = match &s.offered_update {
+        Some(release) => Button::new(format!("Actualizar a {}", release.version))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.present_app_update())
+            .build(k)
+            .key("toolbar-app-update"),
+        None => Button::new(if s.is_checking_app_update {
+            "Buscando…"
+        } else {
+            "Buscar actualización"
+        })
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut AppState| s.check_for_app_update(true))
+        .build(k)
+        .key("toolbar-app-update"),
+    };
+    if updating {
+        actions = actions.child(rune_kit::Spinner::new().size(14.0).build(k));
+    }
+    actions = actions.child(app_button);
+    if s.is_busy {
+        actions = actions.child(
+            Button::new("Detener")
+                .icon(&theme::STOP)
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.cancel())
+                .build(k)
+                .key("toolbar-stop"),
+        );
+    } else {
+        actions = actions.child(
+            Button::new("Recargar")
+                .icon(&theme::RELOAD)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.start_reload())
+                .build(k)
+                .key("toolbar-reload"),
+        );
+    }
+    Toolbar::new()
+        .title(s.section.title(s))
+        .trailing(actions)
+}
+
+// --- piezas compartidas ---------------------------------------------------------------------
+
+/// Ancho de la columna de detalle, para que lista y detalle no se peleen.
+pub(crate) const DETAIL_WIDTH: f32 = 340.0;
+
+/// Un aviso efímero en una píldora, encima del contenido.
+fn notice_banner(s: &AppState, k: &Kit) -> El {
+    let height = if s.notice.is_some() { 38.0 } else { 0.0 };
+    let mut band = row().key("notice-band").w_full().h(height).center();
+    if let Some(notice) = &s.notice {
+        let (fill, ink, icon) = if notice.is_error {
+            (k.c.danger.bg, k.c.danger.fg, &theme::ERROR)
+        } else {
+            (k.c.success.bg, k.c.success.fg, &theme::CHECK)
+        };
+        let pill = row()
+            .key("notice")
+            .center_y()
+            .gap(8.0)
+            .padding(8.0)
+            .pl(12.0)
+            .pr(6.0)
+            .radius(999.0)
+            .fill(fill)
+            .border(1.0, ink.alpha(0.28))
+            .child(icon_el(icon, ink, 13.0))
+            .child(
+                text(notice.text.clone())
+                    .font(k.ty.ui_medium)
+                    .color(ink)
+                    .truncate(),
+            )
+            .child(
+                IconButton::new(k.glyph.close)
+                    .variant(IconButtonVariant::Ghost)
+                    .control_size(ControlSize::Mini)
+                    .label("Descartar el aviso")
+                    .on_press(|s: &mut AppState| s.dismiss_notice())
+                    .build(k)
+                    .key("notice-dismiss"),
+            );
+        band = band.child(pill);
+    }
+    band
+}
+
+/// Un icono pintado en un color, al tamaño pedido.
+pub(crate) fn icon_el(icon: &'static rune::Icon, color: Color, size: f32) -> El {
+    rune::icon(icon, size).color(color)
+}
+
+/// Etiqueta de sección: mayúsculas pequeñas y color tenue.
+pub(crate) fn section_label(k: &Kit, title: impl Into<String>) -> El {
+    text(title.into().to_uppercase())
+        .font(k.ty.small_medium)
+        .color(k.c.text_faint)
+        .w_full()
+}
+
+/// Tarjeta con borde y radio del kit.
+pub(crate) fn card(k: &Kit) -> El {
+    col()
+        .gap(10.0)
+        .padding(14.0)
+        .w_full()
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+}
+
+/// Caja monoespaciada seleccionable para comandos y rutas.
+pub(crate) fn command_box(k: &Kit, command: &str) -> El {
+    col().w_full().padding(10.0).radius(k.radius.md).fill(k.c.layer_02).child(
+        text(command.to_owned())
+            .font(k.ty.mono)
+            .color(k.c.text_base)
+            .selectable(true)
+            .wrap(),
+    )
+}
+
+/// Tarjeta con un comando exacto a la vista y su botón de copiar.
+pub(crate) fn command_card(k: &Kit, title: &str, command: &str, key: &str) -> El {
+    let command = command.to_owned();
+    card(k)
+        .key(format!("{key}-card"))
+        .items_start()
+        .gap(6.0)
+        .child(
+            text(title.to_owned())
+                .font(k.ty.caption())
+                .color(k.c.text_faint),
+        )
+        .child(command_box(k, &command))
+        .child(
+            Button::new("Copiar comando")
+                .icon(&theme::COPY)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Mini)
+                .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                    s.copy_text(tx, command.clone(), "Comando copiado");
+                })
+                .build(k)
+                .key(key.to_owned()),
+        )
+}
+
+/// Etiqueta y valor en una línea, con el valor a la derecha.
+pub(crate) fn field_row(k: &Kit, label: &str, value: &str) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).w(96.0).shrink())
+        .child(
+            text(value.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .shrink()
+                .selectable(true)
+                .wrap(),
+        )
+}
+
+/// Insignia pequeña con el tipo de paquete.
+pub(crate) fn kind_badge(k: &Kit, kind: PackageKind) -> El {
+    Badge::new(kind_title(kind))
+        .variant(BadgeVariant::Subtle)
+        .build(k)
+}
+
+/// Nombre legible de un tipo de paquete.
+pub(crate) fn kind_title(kind: PackageKind) -> &'static str {
+    match kind {
+        PackageKind::Formula => "Fórmula",
+        PackageKind::Cask => "Cask",
+        PackageKind::GlobalPackage => "Global",
+        PackageKind::Tool => "Herramienta",
+    }
+}
+
+/// Insignia de actualización disponible: `instalada → disponible`.
+pub(crate) fn upgrade_badge(k: &Kit, installed: &str, available: &str) -> El {
+    row()
+        .center_y()
+        .gap(4.0)
+        .px(7.0)
+        .py(2.0)
+        .radius(999.0)
+        .fill(k.c.warning.bg)
+        .child(icon_el(&theme::UPDATE, k.c.warning.fg, 11.0))
+        .child(
+            text(format!("{installed} → {available}"))
+                .font(k.ty.small_medium)
+                .color(k.c.warning.fg),
+        )
+}
+
+/// Mensaje de lista vacía.
+pub(crate) fn empty_state(k: &Kit, title: &str, detail: &str) -> El {
+    col()
+        .key("empty")
+        .w_full()
+        .py(28.0)
+        .center()
+        .gap(6.0)
+        .child(text(title.to_owned()).font(k.ty.body_medium).color(k.c.text_base))
+        .child(
+            text(detail.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+}
