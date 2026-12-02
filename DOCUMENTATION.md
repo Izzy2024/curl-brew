@@ -1,0 +1,112 @@
+# Curlbrew — technical documentation
+
+This is the engineering guide to the Curlbrew codebase: how the workspace is put together, how it runs commands, how it stays safe, and how everything is tested. For using the app, read [README.md](README.md). For sending changes, read [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Everything here is Rust, edition 2024, and every crate compiles with `#![forbid(unsafe_code)]`.
+
+## Architecture
+
+Three crates, one direction of dependencies. The interface never touches a CLI directly; it asks providers, providers ask the runner, and the runner streams events back.
+
+```mermaid
+flowchart LR
+    subgraph app["curlbrew-app (Rune UI)"]
+        V["Views: RootView, Overview, ProviderBrowser, InstallerBrowser, LogView, ConfirmDialog, InstallDialog, AppUpdateDialog"]
+        M["AppModel: state + operations"]
+    end
+    subgraph providers["curlbrew-providers"]
+        C["ProviderCatalog"]
+        P["HomebrewProvider · NpmProvider · PnpmProvider · BunProvider"]
+        K["CurlCatalog + AllowlistedShellRunner"]
+    end
+    subgraph core["curlbrew-core"]
+        R["ProcessCommandRunner: argv, PTY, CancelToken"]
+        L["BinaryLocator"]
+        O["PackageOrdering · VersionText"]
+        G["ProgressParser"]
+        F["AppUpdateFeed"]
+    end
+    V --> M
+    M --> C
+    C --> P
+    C --> K
+    M --> R
+    P --> R
+    K --> R
+    R --> L
+    R -- "OperationEvent stream" --> M
+    M --> G
+    M --> O
+    M --> F
+```
+
+Data flow for one operation:
+
+1. A view fires an action (`AppModel`). Nothing has run yet.
+2. `AppModel` asks the provider for a `PlannedCommand` — a pure `argv` vector plus summary, environment overlay, working directory and a PTY flag. Planning does not spawn anything.
+3. The user sees the full command in the mandatory `ConfirmDialog` and confirms.
+4. `ProcessCommandRunner` spawns the child and streams `OperationEvent`s (`Started`, `Stdout`, `Stderr`, `Finished`, `Failed`) back to `AppModel`.
+5. `ProgressParser` turns raw chunks (Homebrew download queues with ANSI repaint frames, `curl` bars and meter tables, pnpm/npm lines) into `DownloadProgress` frames for the log and the UI bar.
+6. The operation finishes; `AppModel` refreshes inventory and the list re-sorts updates-first via `PackageOrdering`.
+
+The same layers serve the update dialog: `AppUpdateFeed` validates the GitHub release, and the download/replace pipeline reuses the same strict checks (see [Security](#security-in-depth)).
+
+## Workspace layout
+
+| Crate | What lives there |
+| --- | --- |
+| `curlbrew-core` | Domain: `InstalledPackage`, `PackageUpgrade`, `PackageRef`, `PackageName`/`SearchText` validation, `BinaryLocator`, `PlannedCommand`/`CommandRunning`/`CancelToken`, `ProcessCommandRunner` (PTY), `ScriptedRunner` (deterministic test runner), `PackageOrdering` + `VersionText`, `ProgressParser` + `DownloadProgress`, `AppUpdateFeed`, `UpgradeBatch` |
+| `curlbrew-providers` | One `PackageProvider` per manager: `HomebrewProvider` (JSON v2 `brew` output), `NpmProvider`/`PnpmProvider` (registry + global lists), `BunProvider` (`~/.bun/install/global/package.json`), plus `ProviderCatalog` and `CurlCatalog` with `AllowlistedShellRunner` for the official `curl` installers |
+| `curlbrew-app` | Rune interface: `RootView` sidebar plus `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, driven by `AppModel` |
+
+`Sources/` and `Tests/CellarCoreTests|CellarProvidersTests` keep the Swift sources the Rust code was ported 1:1 from; `docs/migration/baseline.md` records the exact starting line (Swift LOC counts, 49-test suite, 0.3.2 bundle).
+
+## Concurrency without tokio
+
+There is no async runtime and no reactive framework. The model is deliberately boring:
+
+- **Worker threads.** Blocking work (spawning a manager CLI, parsing its output, checking GitHub) runs on plain `std::thread`s off the UI thread. `ProcessCommandRunner` itself reads child stdout/stderr on two scoped threads that feed one `std::sync::mpsc` channel, so `on_event` is always called from a single thread — the UI never races itself.
+- **`CancelToken`.** An `Arc<AtomicBool>` shared between the interface and the runner. The runner's receive loop polls it between events; when it fires it kills the child and still reports `Finished`. A cancellation before launch never spawns anything.
+- **Generation token.** Every inventory refresh carries a generation number; results that arrive for an older generation are dropped, so a slow `brew list` reply can never overwrite a newer one.
+- **Exit codes.** Normal exits report their code; a child killed by signal reports `-signal` (e.g. `-15` for the SIGTERM of a cancellation).
+
+The pty detail worth knowing: `Command::spawn` borrows the builder, so the runner drops it immediately after spawning. The builder owns the pty slave fd; until it is dropped the parent still holds the slave and the master read never sees EOF. This mirrors the explicit `close(ptySlaveFD)` the Swift version did right after `process.run()`.
+
+## Security in depth
+
+Each layer assumes the previous one can fail:
+
+1. **Input validation.** `PackageName::is_valid` rejects anything that starts with `-`, `.` or `/`, contains `..`, `//`, spaces or non-ASCII-allowlist characters, and caps length at 200. `SearchText::normalize` drops control characters and caps queries at 80. A package name can never become a flag or a path.
+2. **No shell.** `ProcessCommandRunner` builds `argv` and refuses to launch `zsh`, `bash`, `sh` or `dash`. The executable must contain `/`, exist, be a regular file with an execute bit. `PATH` is rebuilt absolute-only by `BinaryLocator::merged_search_paths` before the child runs, so a poisoned `PATH` entry cannot redirect a manager call.
+3. **Allowlisted shells.** The only code allowed to touch a shell is `AllowlistedShellRunner`, and it accepts exactly the command lines listed in `CurlCatalog` (the official `curl | sh` installers such as Magpie). Any other text never reaches a shell — it is rejected before spawn.
+4. **Isolated working directory.** Manager commands run inside `CommandDefaults::isolated_directory()`, a private `0700` user directory under `/tmp`, so a tool walking upward for `package.json` or `.npmrc` finds nothing but its own sandbox.
+5. **Mandatory confirmation.** Every planned command is shown verbatim in `ConfirmDialog` before running, with a copy option. The dialog is part of the headless test suite, so it cannot be skipped or routed around by a refactor.
+6. **Safe progress capture.** The PTY (`nix::pty::openpty`) keeps Homebrew progress bars live without `unsafe`; if allocation fails the runner degrades to a plain pipe. Terminal escape sequences are stripped and spinner-only frames dropped before parsing.
+7. **Update validation.** `AppUpdateFeed` accepts only: payloads ≤ 1 MB, valid JSON objects, non-draft/non-prerelease releases, tags of the form `v` + exactly three ASCII-numeric components, an asset named `Curlbrew-{version}.zip`, and a download URL that must be exactly `https://github.com/Izzy2024/curl-brew/releases/download/v{version}/Curlbrew-{version}.zip` — no userinfo, query or fragment. The bundle then has to carry identifier `app.curlbrew.macos`, executable `Curlbrew` and the advertised version; the release's `sha256:` digest, when present, is verified before the running copy is replaced.
+8. **No `unsafe`.** Workspace-wide `#![forbid(unsafe_code)]` — a lint error, not a convention.
+
+## Testing
+
+- **Integration tests, no UI.** `crates/curlbrew-core/tests/core_tests.rs` holds 35 tests: 27 ported 1:1 from `CoreTests.swift` (name/search validation, locator, shell rejection, update feed, bundle check, ordering, version comparison, progress parsing for Homebrew/`curl`/pnpm frames) plus cancellation coverage (pre-launch cancel, cancel during `Started`, killing `/bin/sleep` with and without a PTY) and an empty-argv case. `crates/curlbrew-providers/tests/providers.rs` holds 24 tests.
+- **Real fixtures.** `Tests/Fixtures/` contains actual CLI output (`brew-list-formula.txt`, `brew-list-cask.stderr.txt`, `brew-outdated.json`, `npm-ls-global.json`, `pnpm-list-global.json`, `pnpm-outdated.json`). Providers parse the real world, not synthetic JSON.
+- **`proptest` properties.** `PackageName::is_valid` never accepts dangerous shapes; `VersionText::compare` is reflexive, antisymmetric and numeric (`1.10.0 > 1.9.2`); `PlannedCommand::display` never leaves an argument with spaces, quotes or empty unquoted.
+- **Deterministic runner.** `ScriptedRunner` replays canned `Script`s keyed by argv, so provider logic is testable without any CLI installed.
+- **Headless UI.** The Rune screens are exercised without opening a window: a headless `Runtime` renders the views, `make snap` regenerates PNG captures, tree dumps assert view structure, and `accessibility_json()` asserts what assistive technology would read — including the confirmation dialog.
+
+## Packaging (macOS arm64)
+
+- `make app` builds the release binary and hands it to `Scripts/package-app.sh`, which assembles `Curlbrew.app` (`CFBundleIdentifier: app.curlbrew.macos`, `CFBundleExecutable: Curlbrew`), sets the version from the latest git tag or `CURLBREW_VERSION` — always the tag on CI — and signs ad-hoc. There is no Intel slice and no notarization (no Apple developer account; users clear quarantine once, see [README.md](README.md)).
+- The bundle is built outside the checkout (`/tmp/curlbrew-build`): `Documents` is a file-provider volume on macOS and stamps Finder metadata that `codesign` rejects.
+- `make dmg` (optional, needs `brew install create-dmg`) produces the disk image used by the Releases page.
+- `.github/workflows/release.yml` runs the test suite, then `make app` with `CURLBREW_VERSION` equal to the pushed `vX.Y.Z` tag, on an arm64 runner.
+
+### The Rune pin
+
+`rune`, `rune-kit` and `rune-mac` are pre-release and pinned to one exact commit of `anomalyco/rune` (rev `471a69c1…`, branch `dev`, captured 2026-12-02). Every Rune line in the workspace `Cargo.toml` — dependencies and the `[patch.crates-io]` entries (`wgpu-hal`, `naga`, `winit`, …) — must point at that same rev; mixing revisions does not resolve. To bump: read Rune's root `Cargo.toml` at the new rev, copy its `[patch.crates-io]` list, and change all revs in one commit. `docs/migration/rune-pin.md` keeps the detailed procedure.
+
+## Pointers
+
+- Daily-driver usage and install flow: [README.md](README.md) / [README.es.md](README.es.md)
+- Release history, including the Swift→Rust rewrite: [CHANGELOG.md](CHANGELOG.md)
+- How to contribute, add a manager or an allowlisted installer: [CONTRIBUTING.md](CONTRIBUTING.md)
+- The Swift line the port started from: [docs/migration/baseline.md](docs/migration/baseline.md)
