@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-#[path = "../src/demo.rs"]
+#[path = "../src/demo/mod.rs"]
 mod demo;
 // `AppState::setup` solo lo usa `main` (el arranque real); aquí se inyecta el estado ya poblado.
 #[allow(dead_code)]
@@ -14,7 +14,7 @@ mod demo;
 mod state;
 #[path = "../src/theme.rs"]
 mod theme;
-#[path = "../src/updater.rs"]
+#[path = "../src/updater/mod.rs"]
 mod updater;
 #[path = "../src/views/mod.rs"]
 mod views;
