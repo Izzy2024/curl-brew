@@ -2,6 +2,19 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.0.3] - 2026-12-03
+
+### Fixed
+- **La bolita no giraba.** El giro se montó con `LoopSpec::rotation`, que el runtime solo aplica a elementos con icono (`runtime/paint/cycle.rs` descarta el bucle con "a rotation without an icon" si `n.vis.icon` es `None`), y la bolita es un `canvas` de arcos. Compilaba y el nodo existía, pero nunca se movía. Ahora el ángulo se avanza desde `tick` con el reloj del fotograma y se aplica con `El::rotate`, que sí rota formas.
+
+### Changed
+- **La bolita espera quieta hasta que la tocas.** Ya no gira sola: al primer toque da un salto de 0,46 s (9 pt de arco, 7° de inclinación) y arranca a girar, una vuelta cada 3,2 s. El giro no se detiene solo; los toques siguientes solo añaden el salto, sin reiniciar el ángulo.
+- En reposo —entrada terminada y bolita quieta— la app no pide ni un fotograma. Mientras gira se paga un commit por fotograma, que es el precio de que el giro dependa del estado.
+
+### Fixed (tests)
+- El origen del giro era el instante del salto, que cambia en cada toque: el ángulo habría saltado al saltar. Ahora es un origen propio, fijado una vez.
+- Los tests comprobaban que el nodo existiera, que pasa aunque la animación esté muerta. Ahora comprueban que el ángulo avance con el reloj y que un clic real en `title-ball` la ponga en marcha.
+
 ## [1.0.2] - 2026-12-03
 
 ### Added

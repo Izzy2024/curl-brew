@@ -32,10 +32,14 @@
   }
   .head { display: flex; align-items: center; gap: 16px; }
 
-  .ball { width: 44px; height: 44px; flex: 0 0 auto; animation: spin 12s linear infinite; }
+  .ball { width: 44px; height: 44px; flex: 0 0 auto; cursor: pointer; will-change: transform; }
+  .ball.spin { animation: spin 3.2s linear infinite; }
+  .ball.hop { animation: hop .46s cubic-bezier(.3,.7,.4,1), spin 3.2s linear infinite; }
   .ball svg { width: 100%; height: 100%; display: block; }
-  .head:hover .ball { animation-duration: 1.15s; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes hop {
+    50% { margin-top: -9px; rotate: 7deg; }
+  }
   .light { fill: var(--fg); }
   .dark { fill: var(--page); }
 
@@ -92,7 +96,8 @@
   <div class="wrap">
     <div class="empty" id="empty">
       <div class="head">
-        <div class="ball" aria-hidden="true">
+        <div class="ball" id="ball" role="button" tabindex="0"
+         aria-label="La bolita de Curlbrew. Tócala y se pone a girar.">
           <svg viewBox="0 0 100 100">
             <circle cx="50" cy="50" r="48" class="light"/>
             <path class="dark" d="M50,2 a48,48 0 0 1 0,96 a24,24 0 0 1 0,-48 a24,24 0 0 0 0,-48 z"/>
@@ -109,7 +114,7 @@
   <div class="bar">
     <button id="replay">Repetir entrada</button>
     <button id="toggle" aria-pressed="false">Simular actualizaciones pendientes</button>
-    <span class="hint">Pasa el puntero por la bolita: acelera.</span>
+    <span class="hint">La bolita espera quieta: <strong>tócala</strong> y salta, luego gira.</span>
   </div>
 
 <script>
@@ -134,6 +139,18 @@
       sp.style.setProperty("--i", i++);
       title.appendChild(sp);
     }
+  });
+
+  const ball = document.getElementById("ball");
+  const poke = () => {
+    ball.classList.remove("hop");
+    void ball.offsetWidth;              // reinicia la animación del salto
+    ball.classList.add("spin", "hop");
+    ball.setAttribute("aria-label", "La bolita de Curlbrew, girando. Tócala y salta otra vez.");
+  };
+  ball.addEventListener("click", poke);
+  ball.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); poke(); }
   });
 
   document.getElementById("replay").onclick = () => {

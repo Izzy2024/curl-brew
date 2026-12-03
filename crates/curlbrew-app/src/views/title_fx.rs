@@ -2,17 +2,20 @@
 //!
 //! La marca de Curlbrew no es un círculo: es un yin-yang, dos mitades en curva con un punto en
 //! cada una. Por eso "curve view" no es aquí un adorno — todo lo que se dibuja son curvas, y el
-//! conjunto gira sobre su propio centro con la costura en movimiento.
+//! conjunto gira sobre su propio centro.
 //!
-//! Cuando no hay nada que actualizar, la bolita gira despacio y el nombre entra en cascada. Cuando
-//! hay actualizaciones pendientes, el giro se detiene y la bolita mira al primer gestor con
-//! updates: el silencio es la información. Todo se congela bajo Reduce Motion.
+//! La bolita **espera quieta** hasta que alguien la toca. Al tocarla da un salto, se inclina y
+//! arranca a girar; el giro sigue hasta el siguiente toque. Es la diferencia entre un adorno que
+//! se mueve solo y algo con lo que se puede jugar.
 //!
-//! Animación declarativa, sin motor de física: cada pieza entra con un `Tween` de offset y
-//! opacidad, y el giro usa [`rune::LoopSpec`], que el runtime evalúa en el reloj sin reconstruir
-//! la vista. Ver `docs/superpowers/plans/animation-todo-al-dia.md`.
+//! El giro no usa [`rune::LoopSpec`]: ese camino solo rota elementos con icono
+//! (`LoopKind::Rotation` exige `n.vis.icon`), y la bolita es un `canvas` de arcos. Se avanza a
+//! mano desde `tick`, con el mismo reloj del fotograma, y solo mientras hay algo que animar: en
+//! reposo la app no pide ni un fotograma.
+//!
+//! Ver `docs/superpowers/plans/animation-todo-al-dia.md`.
 
-use rune::{El, Live, LoopSpec, canvas, text};
+use rune::{El, Live, Shape, canvas, text};
 use rune_kit::Kit;
 
 /// El nombre de la aplicación, como se escribe en la interfaz.
@@ -26,9 +29,12 @@ const DROP: f64 = 0.42;
 const RISE: f32 = 14.0;
 const RISE_POINTS: [f32; 2] = [0.0, -RISE];
 
-/// Una vuelta de la bolita en reposo, y la que hace con el puntero encima.
-const SPIN_CALM: f64 = 14.0;
-const SPIN_NEAR: f64 = 1.15;
+/// Una vuelta completa de la bolita cuando está girando.
+const SPIN_PERIOD: f64 = 3.2;
+/// Cuánto dura el salto del toque, cuánto se levanta y cuánto se inclina en su punto más alto.
+const HOP: f64 = 0.46;
+const HOP_LIFT: f32 = 9.0;
+const HOP_TILT: f32 = 0.13;
 
 /// Diámetro de la bolita, que fija la altura del bloque.
 const BALL: f32 = 40.0;
@@ -52,8 +58,15 @@ pub struct TitleFx {
     started_at: Option<f64>,
     /// Último avance aplicado, para no repetir trabajo en fotogramas sin cambios.
     applied: f64,
-    /// El puntero está encima de la bolita: gira más rápido.
-    hover: bool,
+    /// Ángulo de la bolita, en radianes.
+    angle: f32,
+    /// `true` cuando el usuario ya la tocó: desde entonces gira.
+    spinning: bool,
+    /// Instante del primer toque: el origen del giro. No cambia con los toques siguientes, para
+    /// que el ángulo no salte al dar el salto.
+    spun_from: Option<f64>,
+    /// Instante en que empezó el salto; `None` si no hay salto en curso.
+    hop_at: Option<f64>,
 }
 
 impl Default for TitleFx {
@@ -62,10 +75,13 @@ impl Default for TitleFx {
             pieces: Vec::new(),
             offsets: Vec::new(),
             detail_opacity: Live::new(0.0),
-            detail_offset: Live::new([0.0, -RISE]),
+            detail_offset: Live::new(RISE_POINTS),
             started_at: None,
             applied: f64::NEG_INFINITY,
-            hover: false,
+            angle: 0.0,
+            spinning: false,
+            spun_from: None,
+            hop_at: None,
         };
         fx.restart();
         fx
@@ -75,8 +91,9 @@ impl Default for TitleFx {
 impl TitleFx {
     /// Vuelve a esconder las piezas para que la entrada se reproduzca en el siguiente fotograma.
     ///
-    /// Se llama al arrancar y cada vez que se pasa de "hay actualizaciones" a "todo al día":
-    /// la cascada es la recompensa de haber terminado.
+    /// Se llama al arrancar y cada vez que se pasa de "hay actualizaciones" a "todo al día": la
+    /// cascada es la recompensa de haber terminado. No toca el giro: si la bolita ya estaba
+    /// girando, sigue girando.
     pub fn restart(&mut self) {
         self.pieces = WORDMARK.chars().map(|_| Live::new(0.0)).collect();
         self.offsets = WORDMARK.chars().map(|_| Live::new(RISE_POINTS)).collect();
@@ -86,13 +103,18 @@ impl TitleFx {
         self.applied = f64::NEG_INFINITY;
     }
 
-    /// Segundos por vuelta: rápida con el puntero encima, lenta en reposo.
-    fn spin(&self) -> f64 {
-        if self.hover { SPIN_NEAR } else { SPIN_CALM }
-    }
-
-    pub fn set_hover(&mut self, hover: bool) {
-        self.hover = hover;
+    /// El usuario tocó la bolita: salta, se inclina y arranca a girar.
+    ///
+    /// El primer toque la pone en marcha; los siguientes solo añaden el salto. El giro no se
+    /// detiene solo.
+    pub fn poke(&mut self, now: f64) {
+        self.spinning = true;
+        self.spun_from.get_or_insert(now);
+        self.hop_at = Some(now);
+        if self.started_at.is_none() {
+            // Sin fotograma previo (nadie había animado nada) el salto necesita un ancla.
+            self.started_at = Some(now);
+        }
     }
 
     /// Cuánto dura la entrada completa, para saber cuándo pedir el último fotograma.
@@ -100,36 +122,78 @@ impl TitleFx {
         WORDMARK.len() as f64 * STAGGER + DROP
     }
 
-    /// Avanza la entrada hasta `now`. Devuelve `true` mientras queden fotogramas por pintar.
+    /// Avanza la entrada y el giro hasta `now`.
     ///
-    /// El primer `now` arranca el reloj: así la entrada empieza en el fotograma en que la vista
-    /// existe de verdad y no mientras los datos todavía se están cargando.
+    /// Devuelve `true` mientras queden fotogramas por pintar. En reposo —entrada terminada,
+    /// bolita quieta y ningún salto— devuelve `false` y la app deja de pedir frames.
     pub fn step(&mut self, now: f64) -> bool {
         let start = *self.started_at.get_or_insert(now);
+        let mut busy = false;
+
         let elapsed = now - start;
-        if elapsed <= self.applied {
-            return false;
+        if elapsed > self.applied {
+            self.applied = elapsed;
+            // `eased` recibe progreso 0..1: el tiempo de cada pieza se normaliza por lo que dura
+            // la caída, si no la curva se estira y las piezas se quedan a medias.
+            for (index, (opacity, offset)) in self.pieces.iter().zip(&self.offsets).enumerate() {
+                let t = eased((elapsed - index as f64 * STAGGER) / DROP);
+                opacity.set(t);
+                offset.set([0.0, -RISE * (1.0 - t)]);
+            }
+            let t = eased((elapsed - WORDMARK.len() as f64 * STAGGER) / DROP);
+            self.detail_opacity.set(t);
+            self.detail_offset.set([0.0, -RISE * (1.0 - t)]);
+            if elapsed < Self::entrance_end() {
+                busy = true;
+            }
         }
-        self.applied = elapsed;
-        // `eased` recibe progreso 0..1: el tiempo de cada pieza se normaliza por lo que dura la
-        // caída, si no la curva se estira y las piezas se quedan a medias.
-        for (index, (opacity, offset)) in self.pieces.iter().zip(&self.offsets).enumerate() {
-            let t = eased((elapsed - index as f64 * STAGGER) / DROP);
-            opacity.set(t);
-            offset.set([0.0, -RISE * (1.0 - t)]);
+
+        if self.spinning {
+            // El ángulo se deriva del reloj en vez de acumularse fotograma a fotograma: así no se
+            // desfasa con frames irregulares y el giro arranca exacto donde toca. Durante el
+            // salto sigue girando: el arco se suma encima.
+            let from = self.spun_from.unwrap_or(now);
+            self.angle =
+                ((now - from) / SPIN_PERIOD).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+            busy = true;
+        } else if self.hop_at.is_some() {
+            // Sin giro todavía, pero el salto está en el aire y hay que pintarlo.
+            busy = true;
         }
-        let t = eased((elapsed - WORDMARK.len() as f64 * STAGGER) / DROP);
-        self.detail_opacity.set(t);
-        self.detail_offset.set([0.0, -RISE * (1.0 - t)]);
-        elapsed < Self::entrance_end()
+
+        if let Some(at) = self.hop_at {
+            if now - at >= HOP {
+                self.hop_at = None;
+            } else {
+                busy = true;
+            }
+        }
+        busy
+    }
+
+    /// Altura y giro que la bolita presenta en `now`.
+    ///
+    /// El salto es un arco: sube, se inclina en el aire y cae de vuelta. Se calcula desde el
+    /// tiempo transcurrido, así que no depende del ritmo de los fotogramas.
+    pub fn pose(&self, now: f64) -> (f32, f32) {
+        let Some(at) = self.hop_at else {
+            return (0.0, self.angle);
+        };
+        let t = ((now - at) / HOP).clamp(0.0, 1.0) as f32;
+        // sin(pi·t) es cero al salir y al volver, y uno en el punto más alto.
+        let arc = (std::f32::consts::PI * t).sin();
+        (-HOP_LIFT * arc, self.angle + HOP_TILT * arc)
+    }
+
+    /// `true` cuando la bolita gira (ya fue tocada al menos una vez).
+    pub fn spinning(&self) -> bool {
+        self.spinning
     }
 }
 
-/// Curva de la caída: arranca rápido y frena al llegar. Equivalente a
-/// `cubic-bezier(.2,.9,.3,1.08)` en lo que importa — llega con un rebote mínimo.
+/// Curva de la caída: arranca rápido y frena al llegar, con un golpe mínimo al final.
 fn eased(x: f64) -> f32 {
     let t = x.clamp(0.0, 1.0);
-    // easeOutBack suave: se pasa un poco del 1 y vuelve, que es el golpe de la pieza al caer.
     let c = std::f64::consts::PI * 1.15;
     let s = (t * c).sin() * (1.0 - t).powf(2.4);
     (1.0 - (1.0 - t).powi(3) + s * 0.06).clamp(0.0, 1.0) as f32
@@ -137,9 +201,8 @@ fn eased(x: f64) -> f32 {
 
 /// Pinta el estado vacío completo: bolita, nombre y detalle.
 ///
-/// Solo se llega aquí cuando no hay nada pendiente, así que la bolita siempre gira y la cascada
-/// siempre corre: es la recompensa de haber terminado.
-pub fn title(k: &Kit, fx: &TitleFx) -> El {
+/// `now` es el reloj del fotograma, que decide la pose del salto y el ángulo del giro.
+pub fn title(k: &Kit, fx: &TitleFx, now: f64) -> El {
     let ink = k.c.text_base;
     let mut pieces = rune::row().gap(0.0).center_y();
     for (index, ch) in WORDMARK.chars().enumerate() {
@@ -160,16 +223,21 @@ pub fn title(k: &Kit, fx: &TitleFx) -> El {
         .role("heading")
         .label(WORDMARK);
 
-    // El giro lo evalúa el runtime en el reloj: no pide fotogramas propios ni reconstruye la
-    // vista. Al pasar el puntero, el bloque se repinta con la vuelta rápida.
+    let (lift, turn) = fx.pose(now);
     let ball = canvas(ball_shape(ink, k.c.bg_deep))
         .key("title-ball")
         .size(BALL, BALL)
-        .looping(LoopSpec::rotation(fx.spin()))
-        .on_hover_change(|s: &mut crate::state::AppState, inside, _tx| {
-            s.title_fx.set_hover(inside);
+        .rotate(turn)
+        .offset(0.0, lift)
+        .on_press(|s: &mut crate::state::AppState| {
+            s.title_fx.poke(s.clock);
         })
-        .a11y_hidden();
+        .role("button")
+        .label(if fx.spinning() {
+            "La bolita de Curlbrew, girando. Tócala para que dé un salto."
+        } else {
+            "La bolita de Curlbrew. Tócala y se pone a girar."
+        });
 
     rune::col()
         .key("title-fx")
@@ -191,10 +259,10 @@ pub fn title(k: &Kit, fx: &TitleFx) -> El {
 /// La bolita: un yin-yang de dos mitades, dibujado con arcos y círculos.
 ///
 /// El contorno son dos semicírculos de radio `r`; el eje son dos arcos de radio `r/2`, uno que
-/// sube y otro que baja, y cada mitad lleva su punto en el centro. Se declara en un `view_box`
-/// del tamaño del layout para que la curva no se vea facetada en pantallas densas.
-fn ball_shape(ink: rune::Color, paper: rune::Color) -> rune::Shape {
-    use rune::Shape;
+/// sube y otro que baja, y cada mitad lleva su punto en el centro. La quiralidad no es libre: se
+/// elige para que coincida con `Resources/AppIcon.png` — media luna oscura a la derecha, punto
+/// claro arriba.
+fn ball_shape(ink: rune::Color, paper: rune::Color) -> Shape {
     let r = BALL / 2.0;
     let c = r;
     let d = r * 2.0;
@@ -205,13 +273,12 @@ fn ball_shape(ink: rune::Color, paper: rune::Color) -> rune::Shape {
     // calculan aquí y se pasan como valor.
     let back = -d;
     let up_r = -r;
+    let down = -dot_d;
 
-    // Disco completo con la tinta, y encima la media luna de papel.
-    //
-    // El sentido de los arcos no es simétrico y hay que elegirlo: con la media luna hacia la
-    // derecha —como el AppIcon— el borde se recorre en sentido antihorario (`sweep = 0`), el
-    // arco de la mitad superior sube (`1`) y el de la inferior baja (`0`). Barrer en 1/1/0 da la
-    // imagen especular, que no es la marca.
+    // Disco completo con el papel, y encima la media luna de tinta. Con la media luna hacia la
+    // derecha el borde se recorre en sentido antihorario (`sweep = 0`), el arco de la mitad
+    // superior sube (`1`) y el de la inferior baja (`0`). Barrer en 1/1/0 da la imagen
+    // especular, que no es la marca.
     let disc = format!(
         "M{c},{y} a{r},{r} 0 0 1 0,{d} a{r},{r} 0 0 1 0,{back} z",
         y = c - r
@@ -222,12 +289,8 @@ fn ball_shape(ink: rune::Color, paper: rune::Color) -> rune::Shape {
     );
     // Los puntos van centrados en cada mitad: el oscuro en la clara (arriba), el claro en la
     // oscura (abajo).
-    let dot_path = |y: f32| {
-        format!(
-            "M{c},{y} a{dot},{dot} 0 0 1 0,{dot_d} a{dot},{dot} 0 0 1 0,{down} z",
-            down = -dot_d
-        )
-    };
+    let dot_path =
+        |y: f32| format!("M{c},{y} a{dot},{dot} 0 0 1 0,{dot_d} a{dot},{dot} 0 0 1 0,{down} z");
     let dot_light = c - half - dot;
     let dot_dark = c + half - dot;
 
@@ -249,13 +312,105 @@ mod tests {
     }
 
     #[test]
+    fn the_ball_starts_still_and_stops_asking_for_frames() {
+        let mut fx = TitleFx::default();
+        assert!(!fx.spinning(), "nace quieta");
+        assert_eq!(fx.pose(0.0).1, 0.0, "y sin giro");
+        // El primer fotograma arranca el reloj de la cascada.
+        assert!(fx.step(0.0));
+        // Con la entrada terminada y la bolita quieta no queda nada que animar.
+        assert!(!fx.step(TitleFx::entrance_end() + 1.0));
+        assert!(
+            !fx.step(TitleFx::entrance_end() + 2.0),
+            "y no vuelve a pedir"
+        );
+    }
+
+    #[test]
+    fn poking_her_starts_the_spin_and_asks_for_frames_forever() {
+        let mut fx = TitleFx::default();
+        fx.poke(0.0);
+        assert!(fx.spinning());
+        // Muy por delante de la entrada y del salto: el giro sigue pidiendo fotogramas.
+        assert!(fx.step(10.0), "el giro mantiene la animación viva");
+        assert!(fx.step(20.0), "y sigue");
+        assert_ne!(fx.pose(10.0).1, 0.0, "el ángulo ya se movió");
+    }
+
+    #[test]
+    fn the_angle_comes_from_the_clock_not_from_the_frame_count() {
+        let mut a = TitleFx::default();
+        let mut b = TitleFx::default();
+        a.poke(0.0);
+        b.poke(0.0);
+        // Llegar al mismo instante con pasos distintos da el mismo ángulo, porque el ángulo se
+        // deriva del reloj y no se acumula por fotograma.
+        a.step(0.5);
+        a.step(1.0);
+        b.step(1.0);
+        assert!((a.pose(1.0).1 - b.pose(1.0).1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_full_turn_returns_to_the_start_angle() {
+        let mut fx = TitleFx::default();
+        fx.poke(0.0);
+        let start = fx.pose(0.0).1;
+        let after = fx.pose(SPIN_PERIOD).1;
+        assert!((start - after).abs() < 1e-4, "{start} vs {after}");
+    }
+
+    #[test]
+    fn the_hop_lifts_her_and_lands_her_back() {
+        let mut fx = TitleFx::default();
+        fx.poke(0.0);
+        assert!((fx.pose(0.0).0).abs() < 1e-4, "sale del suelo");
+        let mid = fx.pose(HOP / 2.0).0;
+        assert!(mid < -1.0, "sube: {mid}");
+        assert!(fx.pose(HOP).0.abs() < 1e-4, "y vuelve al suelo");
+        // El salto se suelta solo; el giro se queda.
+        fx.step(HOP + 0.01);
+        assert!((fx.pose(HOP + 0.01).0).abs() < 1e-4, "ya no salta");
+        assert!(fx.spinning(), "pero sigue girando");
+    }
+
+    #[test]
+    fn poking_again_mid_hop_restarts_the_hop() {
+        let mut fx = TitleFx::default();
+        fx.poke(0.0);
+        fx.step(0.3);
+        fx.poke(0.3);
+        assert!(fx.pose(0.3).0.abs() < 1e-4, "empieza en el suelo");
+        assert!(fx.pose(0.3 + HOP / 2.0).0 < -1.0, "y sube otra vez");
+    }
+
+    #[test]
+    fn poking_before_any_frame_still_animates() {
+        let mut fx = TitleFx::default();
+        fx.poke(5.0);
+        assert!(fx.step(5.1), "el salto corre sin haber entrado antes");
+        assert!(fx.pose(5.0 + HOP / 2.0).0 < -1.0);
+    }
+
+    #[test]
+    fn restarting_keeps_the_spin() {
+        let mut fx = TitleFx::default();
+        fx.poke(0.0);
+        fx.restart();
+        assert!(fx.spinning(), "la cascada no para el giro");
+        assert!(
+            fx.pieces.iter().all(|p| p.get() == 0.0),
+            "pero rearma el nombre"
+        );
+    }
+
+    #[test]
     fn the_entrance_hides_every_piece_then_puts_them() {
         let mut fx = TitleFx::default();
         assert!(
             fx.pieces.iter().all(|p| p.get() == 0.0),
             "empieza escondido"
         );
-        // La cascada dura varios fotogramas, así que el primero pide el siguiente.
         assert!(fx.step(0.0), "pide el siguiente fotograma");
         // La cascada dura `entrance_end()`: con "Curlbrew" son 8 piezas, 0,676 s.
         assert!(
@@ -264,10 +419,6 @@ mod tests {
         );
         fx.step(TitleFx::entrance_end());
         assert!(fx.pieces.iter().all(|p| p.get() == 1.0), "termina puesto");
-        assert!(
-            !fx.step(TitleFx::entrance_end() + 1.0),
-            "deja de pedir fotogramas"
-        );
     }
 
     #[test]
@@ -281,39 +432,6 @@ mod tests {
             first > last,
             "la primera pieza va por delante: {first} vs {last}"
         );
-    }
-
-    #[test]
-    fn restarting_runs_the_entrance_again() {
-        let mut fx = TitleFx::default();
-        fx.step(0.0);
-        fx.step(TitleFx::entrance_end());
-        assert!(fx.pieces.iter().all(|p| p.get() == 1.0));
-
-        fx.restart();
-        assert!(
-            fx.pieces.iter().all(|p| p.get() == 0.0),
-            "vuelve a esconderse"
-        );
-        assert!(fx.step(0.7), "y pide fotogramas otra vez");
-    }
-
-    #[test]
-    fn hovering_speeds_the_ball_up_and_leaving_slows_it_down() {
-        let mut fx = TitleFx::default();
-        assert_eq!(fx.spin(), SPIN_CALM);
-        fx.set_hover(true);
-        assert_eq!(fx.spin(), SPIN_NEAR);
-        fx.set_hover(false);
-        assert_eq!(fx.spin(), SPIN_CALM);
-    }
-
-    #[test]
-    fn the_spin_is_always_a_positive_period() {
-        let mut fx = TitleFx::default();
-        assert!(fx.spin() > 0.0);
-        fx.set_hover(true);
-        assert!(fx.spin() > 0.0, "un periodo cero dividiría en el reloj");
     }
 
     #[test]

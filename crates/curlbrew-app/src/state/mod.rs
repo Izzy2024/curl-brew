@@ -83,6 +83,9 @@ pub struct AppState {
     pub pending: Option<PendingOperation>,
     /// La entrada del nombre de la app en el estado vacío; ver [`crate::views::title_fx`].
     pub title_fx: title_fx::TitleFx,
+    /// Reloj del último fotograma (`AppState::tick`). Lo usa la vista para situar el salto de la
+    /// bolita, que se calcula desde el tiempo transcurrido y no desde el número de frames.
+    pub clock: f64,
     // --- diálogo de instalación ---
     pub install_presented: bool,
     pub install_provider: Option<ProviderId>,
@@ -155,6 +158,7 @@ impl AppState {
             is_checking_upgrades: false,
             pending: None,
             title_fx: title_fx::TitleFx::default(),
+            clock: 0.0,
             install_presented: false,
             install_provider: None,
             install_query: TextEdit::new(""),

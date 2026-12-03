@@ -384,11 +384,41 @@ fn the_up_to_date_state_shows_the_app_name_and_the_ball() {
     assert!(!json.contains("Todo al d\u{ed}a"), "el rótulo genérico ya no se usa");
     assert!(rt.find("title-fx").is_some(), "el bloque de la marca existe");
     assert!(rt.find("title-wordmark").is_some(), "el nombre tiene su nodo");
+    assert!(rt.find("title-ball").is_some(), "y la bolita también");
+}
+
+#[test]
+fn the_ball_waits_still_until_it_is_touched_then_spins() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    rt.update(|s, _| s.upgrades_by_id.clear());
+    rt.frame(0.0);
     assert!(
-        rt.find("title-ball").is_some(),
-        "la bolita existe y su `El::looping` le da el giro de 14 s, que el runtime \
-         evalúa en el reloj sin reconstruir la vista"
+        !rt.state.title_fx.spinning(),
+        "nace quieta: no es un adorno que se mueve solo"
     );
+
+    // El toque la pone en marcha y la hace saltar.
+    click(&mut rt, "title-ball");
+    assert!(rt.state.title_fx.spinning(), "el toque arranca el giro");
+    rt.frame(0.1);
+    let angle_a = rt.state.title_fx.pose(rt.state.clock).1;
+    rt.frame(1.2);
+    let angle_b = rt.state.title_fx.pose(rt.state.clock).1;
+    assert_ne!(angle_a, angle_b, "y el ángulo avanza con el reloj");
+
+    // El salto termina, el giro no.
+    rt.frame(hr_hop_end(&rt));
+    assert!(
+        rt.state.title_fx.pose(rt.state.clock).0.abs() < 1e-3,
+        "ya está en el suelo"
+    );
+    assert!(rt.state.title_fx.spinning(), "pero sigue girando");
+}
+
+/// Un instante bastante después del salto de la bolita.
+fn hr_hop_end(rt: &Runtime<AppState>) -> f64 {
+    rt.state.clock + 1.0
 }
 
 #[test]

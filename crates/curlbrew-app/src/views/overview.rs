@@ -57,7 +57,7 @@ fn pending(s: &AppState, k: &Kit) -> El {
     block = block.child(header);
     if !pending {
         // Con todo al día el hueco lo llena el nombre de la app con su animación, no un rótulo.
-        return block.child(title_fx::title(k, &s.title_fx));
+        return block.child(title_fx::title(k, &s.title_fx, s.clock));
     }
     for (id, upgrades) in groups {
         block = block.child(upgrade_group(s, k, &id, &upgrades));

@@ -16,8 +16,10 @@ impl AppState {
         if !s.framed {
             s.framed = rune_mac::remember_frame(FRAME_KEY);
         }
-        // La entrada del estado vacío avanza con el reloj del fotograma y pide el siguiente
-        // mientras le quede recorrido. En reposo no pide nada.
+        // La marca del estado vacío avanza con el reloj del fotograma: la cascada del nombre y el
+        // giro de la bolita. Pide el siguiente fotograma mientras quede algo que animar; en
+        // reposo no pide nada.
+        s.clock = t;
         if s.title_fx.step(t) {
             tx.wake_after(std::time::Duration::ZERO);
         }

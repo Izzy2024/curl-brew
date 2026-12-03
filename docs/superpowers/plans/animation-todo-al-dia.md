@@ -60,7 +60,32 @@ La bolita de Curlbrew **es un yin-yang**, no un círculo: dos mitades en curva y
 
 Todo bajo `reduce motion`: la entrada dura 0 y el giro se congela en el ángulo de reposo, como ya hacen `Spinner` y `Loader`.
 
-## 4. Dónde toca
+## 4. Corrección tras probarlo: `LoopSpec::rotation` no sirve aquí
+
+La primera implementación montó el giro con `LoopSpec::rotation`, que sobre el papel es lo ideal
+(lo evalúa el runtime en el reloj, sin pedir fotogramas ni reconstruir la vista). **No giraba.**
+
+El motivo está en el propio runtime: `LoopKind::Rotation` solo se aplica a elementos con icono.
+`runtime/paint/cycle.rs` descarta el bucle con `"a rotation without an icon"` si `n.vis.icon` es
+`None`, y la bolita es un `canvas` de arcos, no un icono.
+
+Lo que sí funciona sobre un canvas es `El::rotate` (`can_direct_rotate_shape`), pero el ángulo
+seguía necesitando un reloj. La solución final: el giro se avanza a mano desde `tick`, que es el
+mismo reloj del fotograma, guardando el ángulo en el estado. Se paga un commit por fotograma
+mientras gira, y a cambio se gana control total — que es justo lo que hace falta para que el giro
+dependa de un toque.
+
+## 5. Comportamiento final
+
+La bolita **espera quieta**. Al tocarla:
+
+1. Da un **salto** de 0,46 s (arco de 9 pt, con 7° de inclinación en el aire).
+2. **Arranca a girar**, una vuelta cada 3,2 s.
+3. El giro **no se detiene solo**: sigue hasta el siguiente toque.
+
+Al tocarla otra vez solo añade el salto; el ángulo no se reinicia, así que no hay salto visual.
+
+## 6. Dónde toca
 
 - `views/overview.rs`: sustituir la rama `groups.is_empty()` (línea 57-63), que hoy llama a `empty_state`, por `views/title_fx.rs::todo_al_dia(k)`.
 - Nuevo `crates/curlbrew-app/src/views/title_fx.rs`: piezas, geometría del yin-yang, curvas.
