@@ -9,6 +9,7 @@ mod installers;
 mod log;
 mod overview;
 mod provider;
+pub(crate) mod title_fx;
 
 pub use dialogs::dialogs;
 

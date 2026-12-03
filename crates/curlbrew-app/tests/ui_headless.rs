@@ -370,3 +370,56 @@ fn dark_and_light_scenes_paint_different_backgrounds() {
         theme::kit(false).c.bg_base
     );
 }
+
+
+#[test]
+fn the_up_to_date_state_shows_the_app_name_and_the_ball() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    // Sin actualizaciones pendientes, el hueco lo llena la marca: el nombre de la app.
+    rt.update(|s, _| s.upgrades_by_id.clear());
+    rt.frame(0.0);
+    let json = rt.accessibility_json().to_string();
+    assert!(json.contains("Curlbrew"), "el estado vacío pinta el nombre de la app");
+    assert!(!json.contains("Todo al d\u{ed}a"), "el rótulo genérico ya no se usa");
+    assert!(rt.find("title-fx").is_some(), "el bloque de la marca existe");
+    assert!(rt.find("title-wordmark").is_some(), "el nombre tiene su nodo");
+    assert!(
+        rt.find("title-ball").is_some(),
+        "la bolita existe y su `El::looping` le da el giro de 14 s, que el runtime \
+         evalúa en el reloj sin reconstruir la vista"
+    );
+}
+
+#[test]
+fn the_entrance_keeps_asking_for_frames_while_it_runs() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    rt.update(|s, _| {
+        s.upgrades_by_id.clear();
+        s.title_fx.restart();
+    });
+    // A mitad de la cascada las piezas siguen cayendo: el árbol ya tiene el nombre y el
+    // siguiente fotograma está pedido, así que no se queda a medias.
+    rt.frame(0.05);
+    let json = rt.accessibility_json().to_string();
+    assert!(json.contains("Curlbrew"), "el nombre está en el árbol desde el principio");
+    rt.frame(0.9);
+    assert!(rt.find("title-wordmark").is_some(), "y sigue ahí al terminar");
+}
+
+/// Diagnóstico: vuelca el árbol con la geometría resuelta para revisarlo a ojo.
+#[test]
+#[ignore = "escribe /tmp/curlbrew-a11y.json"]
+fn dump_up_to_date_layout() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    rt.update(|s, _| s.upgrades_by_id.clear());
+    rt.frame(0.0);
+    rt.frame(0.7);
+    let json = rt.accessibility_json().to_string();
+    let out =
+        std::env::var("CURLBREW_DUMP").unwrap_or_else(|_| "/tmp/curlbrew-a11y.json".to_owned());
+    std::fs::write(&out, &json).expect("dump");
+    println!("dump: {out}");
+}

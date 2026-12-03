@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --fg: #ece8e1;
+    --muted: #9a938a;
+    --faint: #6b655d;
+    --accent: #d69a4c;
+    --page: #141210;
+    --card: #1c1916;
+    --line: #2b2721;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { padding: 22px 26px 8px; }
+
+  /* El estado vacío, centrado como en overview.rs::empty_state */
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 13px;
+    padding: 34px 12px 30px;
+  }
+  .head { display: flex; align-items: center; gap: 16px; }
+
+  .ball { width: 44px; height: 44px; flex: 0 0 auto; animation: spin 12s linear infinite; }
+  .ball svg { width: 100%; height: 100%; display: block; }
+  .head:hover .ball { animation-duration: 1.15s; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .light { fill: var(--fg); }
+  .dark { fill: var(--page); }
+
+  .title {
+    font-size: 33px;
+    font-weight: 600;
+    letter-spacing: -0.021em;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+  .word { display: inline; }
+  .ch {
+    display: inline-block;
+    opacity: 0;
+    transform: translateY(-15px) rotate(-6deg);
+    animation: drop .6s cubic-bezier(.2,.9,.3,1.08) forwards;
+    animation-delay: calc(var(--i) * 34ms);
+  }
+  @keyframes drop { to { opacity: 1; transform: translateY(0) rotate(0); } }
+
+  .detail {
+    font-size: 13.5px;
+    color: var(--muted);
+    opacity: 0;
+    animation: fade .65s ease .85s forwards;
+  }
+  @keyframes fade { to { opacity: 1; } }
+
+  /* Con actualizaciones: la bolita deja de girar y mira al gestor. */
+  .pending .ball { animation: none; transform: rotate(-24deg); }
+  .pending .detail { color: var(--accent); }
+
+  .bar {
+    display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
+    margin: 0 26px; padding: 13px 0 20px;
+    border-top: 1px solid var(--line);
+    font-size: 12px; color: var(--faint);
+  }
+  button {
+    font: inherit; color: var(--fg);
+    background: #221f1a; border: 1px solid var(--line);
+    border-radius: 7px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .hint { margin-left: auto; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ball, .ch, .detail { animation: none !important; opacity: 1 !important; transform: none !important; }
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="empty" id="empty">
+      <div class="head">
+        <div class="ball" aria-hidden="true">
+          <svg viewBox="0 0 100 100">
+            <circle cx="50" cy="50" r="48" class="light"/>
+            <path class="dark" d="M50,2 a48,48 0 0 1 0,96 a24,24 0 0 1 0,-48 a24,24 0 0 0 0,-48 z"/>
+            <circle cx="50" cy="26" r="7.5" class="dark"/>
+            <circle cx="50" cy="74" r="7.5" class="light"/>
+          </svg>
+        </div>
+        <div class="title" id="title" aria-label="Curlbrew"></div>
+      </div>
+      <div class="detail" id="detail">Ningún gestor tiene una versión nueva publicada.</div>
+    </div>
+  </div>
+
+  <div class="bar">
+    <button id="replay">Repetir entrada</button>
+    <button id="toggle" aria-pressed="false">Simular actualizaciones pendientes</button>
+    <span class="hint">Pasa el puntero por la bolita: acelera.</span>
+  </div>
+
+<script>
+  const words = "Curlbrew".split(" ");
+  const title = document.getElementById("title");
+  let i = 0;
+  words.forEach((word, wi) => {
+    const w = document.createElement("span");
+    w.className = "word";
+    for (const c of word) {
+      const s = document.createElement("span");
+      s.className = "ch";
+      s.textContent = c;
+      s.style.setProperty("--i", i++);
+      w.appendChild(s);
+    }
+    title.appendChild(w);
+    if (wi < words.length - 1) {
+      const sp = document.createElement("span");
+      sp.className = "ch";
+      sp.textContent = "\u00a0";
+      sp.style.setProperty("--i", i++);
+      title.appendChild(sp);
+    }
+  });
+
+  document.getElementById("replay").onclick = () => {
+    const clone = title.cloneNode(true);
+    title.replaceWith(clone);
+    clone.id = "title";
+  };
+
+  const empty = document.getElementById("empty");
+  const detail = document.getElementById("detail");
+  document.getElementById("toggle").onclick = (e) => {
+    const on = empty.classList.toggle("pending");
+    e.target.setAttribute("aria-pressed", String(on));
+    e.target.textContent = on ? "Volver a Curlbrew" : "Simular actualizaciones pendientes";
+    detail.textContent = on
+      ? "3 actualizaciones pendientes en Homebrew y npm."
+      : "Ningún gestor tiene una versión nueva publicada.";
+  };
+</script>
+</body>
+</html>

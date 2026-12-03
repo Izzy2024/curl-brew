@@ -16,6 +16,11 @@ impl AppState {
         if !s.framed {
             s.framed = rune_mac::remember_frame(FRAME_KEY);
         }
+        // La entrada del estado vacío avanza con el reloj del fotograma y pide el siguiente
+        // mientras le quede recorrido. En reposo no pide nada.
+        if s.title_fx.step(t) {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
         s.drain(t, tx)
     }
 
@@ -73,8 +78,14 @@ impl AppState {
                 if generation != self.generation {
                     return false;
                 }
+                let was_pending = !self.upgrades_by_id.is_empty();
                 self.upgrades_by_id = upgrades.into_iter().map(|u| (u.id.clone(), u)).collect();
                 self.is_checking_upgrades = false;
+                // Terminar con todo actualizado merece la cascada: se rearma la entrada para que
+                // corra en los fotogramas siguientes, que `tick` vuelve a pedir.
+                if was_pending && self.upgrades_by_id.is_empty() {
+                    self.title_fx.restart();
+                }
                 true
             }
             BgEvent::Step {

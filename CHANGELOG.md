@@ -2,6 +2,17 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.0.2] - 2026-12-03
+
+### Added
+- **La marca llena el hueco de "todo al día".** Cuando ningún gestor tiene una versión nueva, la sección de actualizaciones pendientes ya no muestra el rótulo genérico: pinta `Curlbrew` junto a la bolita de la app, que gira sobre su propio centro. Es un port del estado vacío de `anomalyco/opencode-rune` adaptado a lo que nuestro Rune permite: animación declarativa en vez de su motor de física.
+- **Cascada al terminar.** Al pasar de tener actualizaciones a no tener ninguna, el nombre vuelve a entrar pieza a pieza (32 ms de escalonado, 420 ms de caída). Al arrancar con todo al día ya está puesto, para no animar en cada cambio de sección.
+- **La bolita acelera con el puntero.** Una vuelta cada 14 s en reposo y cada 1,15 s con el cursor encima. El giro lo evalúa el runtime en el reloj, sin pedir fotogramas ni reconstruir la vista, y se congela bajo Reduce Motion como el resto de la interfaz.
+
+### Fixed
+- La bolita se dibuja con la misma quiralidad que `Resources/AppIcon.png`: media luna oscura a la derecha, punto claro arriba. La primera versión salió espejada.
+- Las piezas entraban a velocidad constante por un error de unidades: la curva de easing recibía segundos en vez de progreso 0–1, así que en la app se habrían quedado a medio caer.
+
 ## [1.0.1] - 2026-12-03
 
 ### Security

@@ -4,7 +4,7 @@ use curlbrew_core::{PackageUpgrade, ProviderId};
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 
-use super::{card, empty_state, icon_el, kind_badge, section_label};
+use super::{card, icon_el, kind_badge, section_label, title_fx};
 use crate::state::{AppState, ProviderSnapshot};
 use crate::theme;
 
@@ -28,6 +28,7 @@ pub fn overview(s: &AppState, k: &Kit) -> El {
 fn pending(s: &AppState, k: &Kit) -> El {
     let groups = s.pending_upgrades();
     let total = s.total_upgrade_count();
+    let pending = !groups.is_empty();
     let mut block = col().w_full().gap(10.0);
     let mut header = row()
         .w_full()
@@ -54,12 +55,9 @@ fn pending(s: &AppState, k: &Kit) -> El {
         );
     }
     block = block.child(header);
-    if groups.is_empty() {
-        return block.child(empty_state(
-            k,
-            "Todo al día",
-            "Ningún gestor tiene una versión nueva publicada.",
-        ));
+    if !pending {
+        // Con todo al día el hueco lo llena el nombre de la app con su animación, no un rótulo.
+        return block.child(title_fx::title(k, &s.title_fx));
     }
     for (id, upgrades) in groups {
         block = block.child(upgrade_group(s, k, &id, &upgrades));

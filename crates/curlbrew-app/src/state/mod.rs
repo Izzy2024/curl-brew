@@ -38,6 +38,7 @@ use rune::{TextEdit, Waker};
 use rune_kit::shell::PaneState;
 
 use crate::updater;
+use crate::views::title_fx;
 
 /// Estado completo de la ventana.
 pub struct AppState {
@@ -80,6 +81,8 @@ pub struct AppState {
     pub is_checking_upgrades: bool,
     // --- confirmación ---
     pub pending: Option<PendingOperation>,
+    /// La entrada del nombre de la app en el estado vacío; ver [`crate::views::title_fx`].
+    pub title_fx: title_fx::TitleFx,
     // --- diálogo de instalación ---
     pub install_presented: bool,
     pub install_provider: Option<ProviderId>,
@@ -151,6 +154,7 @@ impl AppState {
             is_busy: false,
             is_checking_upgrades: false,
             pending: None,
+            title_fx: title_fx::TitleFx::default(),
             install_presented: false,
             install_provider: None,
             install_query: TextEdit::new(""),
