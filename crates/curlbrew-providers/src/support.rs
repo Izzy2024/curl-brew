@@ -39,10 +39,16 @@ impl ToolCommand {
         let mut argv = Vec::with_capacity(arguments.len() + 1);
         argv.push(binary.into());
         argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-        PlannedCommand::new(argv, summary)
+        let mut command = PlannedCommand::new(argv, summary)
             .with_env(environment)
-            .with_working_directory(Some(CommandDefaults::isolated_directory().to_owned()))
-            .with_pty(allocate_pty)
+            .with_pty(allocate_pty);
+        // No sandbox directory means no `cd`: running in an inherited directory is worse than
+        // running in a directory someone else could have planted, so the runner keeps the
+        // process where it started when `None` comes back.
+        if let Some(directory) = CommandDefaults::isolated_directory() {
+            command = command.with_working_directory(Some(directory.to_owned()));
+        }
+        command
     }
 }
 

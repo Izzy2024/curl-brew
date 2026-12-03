@@ -19,11 +19,13 @@ fn release_json(version: &str, url: Option<&str>, prerelease: bool) -> String {
         "https://github.com/Izzy2024/curl-brew/releases/download/v{version}/Curlbrew-{version}.zip"
     );
     let download = url.unwrap_or(default.as_str());
+    // Every fixture release carries a digest: the feed refuses releases without one.
+    let digest = "a".repeat(64);
     format!(
         "{{\"tag_name\":\"v{version}\",\"prerelease\":{prerelease},\"assets\":[\
          {{\"name\":\"Curlbrew-{version}.dmg\",\
          \"browser_download_url\":\"https://github.com/Izzy2024/curl-brew/releases/download/v{version}/Curlbrew-{version}.dmg\"}},\
-         {{\"name\":\"Curlbrew-{version}.zip\",\"browser_download_url\":\"{download}\"}}]}}"
+         {{\"name\":\"Curlbrew-{version}.zip\",\"digest\":\"sha256:{digest}\",\"browser_download_url\":\"{download}\"}}]}}"
     )
 }
 
@@ -179,7 +181,9 @@ fn foreign_prerelease_and_query_updates_are_refused() {
     );
     let with_query = release_json(
         "0.3.0",
-        Some("https://github.com/Izzy2024/curl-brew/releases/download/v0.3.0/Curlbrew-0.3.0.zip?x=1"),
+        Some(
+            "https://github.com/Izzy2024/curl-brew/releases/download/v0.3.0/Curlbrew-0.3.0.zip?x=1",
+        ),
         false,
     );
     assert_eq!(
@@ -216,7 +220,10 @@ fn batch_keeps_going_after_one_failure() {
         UpgradeStep::new("Actualizar copilot con npm", false, ""),
     ]);
     assert_eq!(report.succeeded_summaries.len(), 2);
-    assert_eq!(report.failed_summaries, vec!["Actualizar left-pad con npm".to_owned()]);
+    assert_eq!(
+        report.failed_summaries,
+        vec!["Actualizar left-pad con npm".to_owned()]
+    );
     assert_eq!(
         report.notice(),
         "Actualizadas 2 de 3. Las demás siguen pendientes."
@@ -240,10 +247,8 @@ fn other_permission_errors_are_not_the_npm_cache() {
 
 #[test]
 fn missing_executable_fails_before_launch() {
-    let result = ProcessCommandRunner::new(false).collect(&PlannedCommand::new(
-        vec![unique_missing_path()],
-        "missing",
-    ));
+    let result = ProcessCommandRunner::new(false)
+        .collect(&PlannedCommand::new(vec![unique_missing_path()], "missing"));
     assert!(result.failure.is_some());
     assert_eq!(result.exit_code, None);
 }
@@ -342,7 +347,10 @@ fn version_compare_handles_uneven_lengths() {
     assert_eq!(VersionText::compare("1.10.0", "1.9.2"), Ordering::Greater);
     assert_eq!(VersionText::compare("1.0", "1.0.0"), Ordering::Less);
     assert_eq!(VersionText::compare("2.0.0", "2.0.0"), Ordering::Equal);
-    assert_eq!(VersionText::compare("1.2.3-beta", "1.2.3"), Ordering::Greater);
+    assert_eq!(
+        VersionText::compare("1.2.3-beta", "1.2.3"),
+        Ordering::Greater
+    );
 }
 
 #[test]
@@ -353,7 +361,10 @@ fn parses_homebrew_download_queue_progress_frames() {
     .expect("active frame");
     assert_eq!(active.label, "Bottle c-ares (1.34.9)");
     assert_eq!(active.percent_text.as_deref(), Some("13%"));
-    assert_eq!(active.transferred_text.as_deref(), Some("41.0 KB / 312.6 KB"));
+    assert_eq!(
+        active.transferred_text.as_deref(),
+        Some("41.0 KB / 312.6 KB")
+    );
     assert_eq!(active.remaining_text.as_deref(), Some("faltan 271.6 KB"));
     assert!(!active.is_finished);
     assert!(active.cli_bar_line.contains("13%"));
@@ -380,7 +391,10 @@ fn parses_homebrew_download_queue_progress_frames() {
     assert_eq!(done.label, "Bottle c-ares (1.34.9)");
     assert_eq!(done.fraction, Some(1.0));
     assert_eq!(done.percent_text.as_deref(), Some("100%"));
-    assert_eq!(done.transferred_text.as_deref(), Some("312.6 KB / 312.6 KB"));
+    assert_eq!(
+        done.transferred_text.as_deref(),
+        Some("312.6 KB / 312.6 KB")
+    );
     assert_eq!(done.remaining_text, None);
     assert!(done.is_finished);
     assert!(done.cli_bar_line.contains("100%"));
@@ -407,10 +421,12 @@ fn parses_curl_progress_bar_and_meter_lines() {
     assert_eq!(meter.fraction, Some(0.45));
     assert!(!meter.is_finished);
     assert!(meter.transferred_text.is_some());
-    assert!(meter
-        .remaining_text
-        .as_deref()
-        .is_some_and(|text| text.contains("0:00:11")));
+    assert!(
+        meter
+            .remaining_text
+            .as_deref()
+            .is_some_and(|text| text.contains("0:00:11"))
+    );
     assert!(meter.cli_bar_line.contains("45%"));
 }
 
@@ -420,7 +436,10 @@ fn parses_pnpm_download_and_progress_lines() {
         ProgressParser::parse("Downloading typescript@5.6.2: 12.34 MB/56.78 MB").expect("pnpm dl");
     assert_eq!(download.label, "typescript@5.6.2");
     assert_eq!(download.percent_text.as_deref(), Some("22%"));
-    assert_eq!(download.transferred_text.as_deref(), Some("12.3 MB / 56.8 MB"));
+    assert_eq!(
+        download.transferred_text.as_deref(),
+        Some("12.3 MB / 56.8 MB")
+    );
     assert_eq!(download.remaining_text.as_deref(), Some("faltan 44.4 MB"));
     assert!(!download.is_finished);
     assert!(download.cli_bar_line.contains("22%"));
@@ -455,20 +474,25 @@ fn distinguishes_non_error_stderr_progress_from_real_errors() {
     assert!(ProgressParser::is_non_error_stderr(
         "npm http fetch GET 200 https://registry.npmjs.org/typescript/-/typescript-5.6.2.tgz 300ms"
     ));
-    assert!(ProgressParser::is_non_error_stderr("  % Total    % Received % Xferd  Average Speed"));
+    assert!(ProgressParser::is_non_error_stderr(
+        "  % Total    % Received % Xferd  Average Speed"
+    ));
     assert!(ProgressParser::is_non_error_stderr("##O#-#"));
     assert!(ProgressParser::is_non_error_stderr(
         "########################################## 72.1%"
     ));
-    assert!(!ProgressParser::is_non_error_stderr("npm error code EACCES"));
-    assert!(!ProgressParser::is_non_error_stderr("Error: Formula not found"));
+    assert!(!ProgressParser::is_non_error_stderr(
+        "npm error code EACCES"
+    ));
+    assert!(!ProgressParser::is_non_error_stderr(
+        "Error: Formula not found"
+    ));
 }
 
 #[test]
 fn runs_command_with_allocated_pty() {
     let result = ProcessCommandRunner::new(false).collect(
-        &PlannedCommand::new(vec!["/bin/echo".into(), "pty-ok".into()], "pty echo")
-            .with_pty(true),
+        &PlannedCommand::new(vec!["/bin/echo".into(), "pty-ok".into()], "pty echo").with_pty(true),
     );
     assert_eq!(result.exit_code, Some(0));
     assert_eq!(result.failure, None);
@@ -482,7 +506,7 @@ fn rejects_leading_slash_and_relative_path_entries() {
     assert!(!merged.contains(&".".to_owned()));
     assert!(!merged.contains(&"./bin".to_owned()));
     assert_eq!(merged.first().map(String::as_str), Some("/usr/bin"));
-    let isolated = CommandDefaults::isolated_directory();
+    let isolated = CommandDefaults::isolated_directory().expect("directorio aislado");
     assert_ne!(isolated, "/private/tmp");
     let mode = std::fs::metadata(isolated)
         .expect("isolated directory")
@@ -502,17 +526,29 @@ fn release_parses_valid_sha256_digest_and_ignores_malformed_one() {
     let release = AppUpdateFeed::release(with_digest.as_bytes(), "0.3.0")
         .expect("valid release")
         .expect("newer release");
-    assert_eq!(release.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(release.sha256, digest);
 
+    // Un digest mal formado es tan inútil como no tener ninguno: la release se rechaza.
     let bad_digest = concat!(
         r#"{"tag_name":"v0.4.0","prerelease":false,"assets":["#,
         r#"{"name":"Curlbrew-0.4.0.zip","digest":"sha256:not-hex","#,
         r#""browser_download_url":"https://github.com/Izzy2024/curl-brew/releases/download/v0.4.0/Curlbrew-0.4.0.zip"}]}"#,
     );
-    let release_bad = AppUpdateFeed::release(bad_digest.as_bytes(), "0.3.0")
-        .expect("valid release")
-        .expect("newer release");
-    assert_eq!(release_bad.sha256, None);
+    assert_eq!(
+        AppUpdateFeed::release(bad_digest.as_bytes(), "0.3.0"),
+        Err(AppUpdateFailure::NoDigest("0.4.0".to_owned()))
+    );
+
+    // Y una release sin digest tampoco se ofrece.
+    let no_digest = concat!(
+        r#"{"tag_name":"v0.4.0","prerelease":false,"assets":["#,
+        r#"{"name":"Curlbrew-0.4.0.zip","#,
+        r#""browser_download_url":"https://github.com/Izzy2024/curl-brew/releases/download/v0.4.0/Curlbrew-0.4.0.zip"}]}"#,
+    );
+    assert_eq!(
+        AppUpdateFeed::release(no_digest.as_bytes(), "0.3.0"),
+        Err(AppUpdateFailure::NoDigest("0.4.0".to_owned()))
+    );
 }
 
 #[test]
@@ -538,8 +574,7 @@ fn cancel_during_started_event_fails_before_spawn() {
     let touch = format!("{}", marker.to_string_lossy());
     let cancel = CancelToken::new();
     let runner = ProcessCommandRunner::new(false);
-    let command =
-        PlannedCommand::new(vec!["/usr/bin/touch".into(), touch], "touch");
+    let command = PlannedCommand::new(vec!["/usr/bin/touch".into(), touch], "touch");
     let mut failure = None;
     let mut finished = false;
     runner.run_streaming(&command, &cancel, &mut |event| match event {
@@ -566,9 +601,7 @@ fn cancel_kills_long_running_process_quickly() {
     let command = PlannedCommand::new(vec!["/bin/sleep".into(), "30".into()], "sleep");
     let thread_cancel = cancel.clone();
     let started = Instant::now();
-    let handle = std::thread::spawn(move || {
-        runner.collect_with_cancel(&command, &thread_cancel)
-    });
+    let handle = std::thread::spawn(move || runner.collect_with_cancel(&command, &thread_cancel));
     std::thread::sleep(Duration::from_millis(200));
     cancel.cancel();
     let result = handle.join().expect("runner thread panicked");
@@ -579,13 +612,11 @@ fn cancel_kills_long_running_process_quickly() {
 fn cancel_kills_process_with_allocated_pty() {
     let cancel = CancelToken::new();
     let runner = ProcessCommandRunner::new(false);
-    let command = PlannedCommand::new(vec!["/bin/sleep".into(), "30".into()], "sleep")
-        .with_pty(true);
+    let command =
+        PlannedCommand::new(vec!["/bin/sleep".into(), "30".into()], "sleep").with_pty(true);
     let thread_cancel = cancel.clone();
     let started = Instant::now();
-    let handle = std::thread::spawn(move || {
-        runner.collect_with_cancel(&command, &thread_cancel)
-    });
+    let handle = std::thread::spawn(move || runner.collect_with_cancel(&command, &thread_cancel));
     std::thread::sleep(Duration::from_millis(200));
     cancel.cancel();
     let result = handle.join().expect("runner thread panicked");

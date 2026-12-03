@@ -2,6 +2,19 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.0.1] - 2026-12-03
+
+### Security
+- **El auto-actualizador ya no puede llenar el disco.** El zip se extraía con `ditto -x` completo en el temporal y el tope de 200 MB solo se comprobaba sobre el resultado, así que un zip de 80 MB con alta relación de compresión agotaba el volumen antes de rechazarse. `unpack_zip` (crate `zip`) ahora suma el tamaño declarado en el directorio central antes de escribir nada, limita a 10.000 entradas, corta la descompresión en el límite aunque el tamaño declarado mienta, rechaza entradas cuyo nombre escapa del destino y solo recrea symlinks relativos.
+- **El SHA-256 de la release pasa a ser obligatorio.** Antes era opcional y su ausencia se toleraba en silencio, así que una release sin digest se instalaba sin verificar. `AppRelease::sha256` es ahora `String` y `AppUpdateFeed` rechaza con `NoDigest` cualquier release que no lo publique. La documentación deja de presentar `codesign --verify` como garantía: sobre firma ad-hoc solo prueba coherencia interna.
+- **Recorridos de bundle sin seguir symlinks.** `directory_size` usaba `metadata()`, que sigue enlaces: un bundle con `x -> ..` recorría sus propios padres hasta desbordar la pila del hilo de trabajo y abortar la app. Ahora usa `file_type()` y corta a 64 niveles; `copy_tree` recrea los enlaces en vez de atravesarlos.
+- **`isolated_directory` verifica antes de confiar.** Usaba `create_dir_all` + `chmod` con los errores ignorados, de modo que un symlink plantado en esa ruta se aceptaba como sandbox. Ahora usa `create_dir` + `symlink_metadata`, exige que el dueño sea el usuario actual y devuelve `None` en vez de reutilizar un directorio ajeno.
+- **`https_host` rechaza `\` en la autoridad.** Un `rsplit_once('@')` leía `https://evil.example\@github.com/x.zip` como `github.com` cuando el cliente HTTP resuelve `evil.example`.
+- **Directorio de trabajo inexistente ya no se ignora.** Si el sandbox no existía, el hijo heredaba el `cwd` de la app (el home o el proyecto); ahora el comando falla explícito.
+
+### Fixed
+- El log de la actualización ya no lista `ditto` entre los pasos: la extracción es interna.
+
 ## [1.0.0] - 2026-12-02
 
 ### Changed

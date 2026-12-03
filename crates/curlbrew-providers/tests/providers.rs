@@ -119,7 +119,7 @@ fn lists_formulae_and_casks_without_a_shell() {
     );
     assert_eq!(
         install.working_directory.as_deref(),
-        Some(CommandDefaults::isolated_directory())
+        CommandDefaults::isolated_directory()
     );
     assert!(
         provider

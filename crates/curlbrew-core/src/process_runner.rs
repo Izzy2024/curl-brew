@@ -5,9 +5,11 @@
 //! the caller's `on_event` runs serialized on one thread; the receive loop checks the
 //! cancel token between events and kills the child when it fires.
 
-use crate::command::{CancelToken, CommandRunning, OperationEvent, PlannedCommand};
+use crate::command::{
+    CancelToken, CommandDefaults, CommandRunning, OperationEvent, PlannedCommand,
+};
 use crate::locator::BinaryLocator;
-use nix::pty::{openpty, Winsize};
+use nix::pty::{Winsize, openpty};
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -41,7 +43,9 @@ impl ProcessCommandRunner {
     /// `zsh`, `bash`, `sh` and `dash` by basename.
     fn is_shell(executable: &str) -> bool {
         matches!(
-            Path::new(executable).file_name().and_then(|name| name.to_str()),
+            Path::new(executable)
+                .file_name()
+                .and_then(|name| name.to_str()),
             Some("zsh" | "bash" | "sh" | "dash")
         )
     }
@@ -73,6 +77,25 @@ impl ProcessCommandRunner {
         status
             .code()
             .unwrap_or_else(|| -(status.signal().unwrap_or(0)))
+    }
+
+    /// Ensures `directory` can be used as the child's cwd.
+    ///
+    /// A vanished sandbox is recreated; anything else that is missing fails the command instead
+    /// of letting the child inherit this process' working directory (which for a Finder launch
+    /// is the user's home or project).
+    fn ensure_working_directory(directory: &str) -> bool {
+        let path = Path::new(directory);
+        if path.is_dir() {
+            return true;
+        }
+        if path != CommandDefaults::isolated_path() {
+            return false;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path).is_ok()
+            && std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).is_ok()
+            && path.is_dir()
     }
 
     /// Pumps `reader` to EOF, sending one event per non-empty chunk.
@@ -162,9 +185,15 @@ impl CommandRunning for ProcessCommandRunner {
         builder.args(&command.argv[1..]);
         builder.env("PATH", Self::merged_environment_path());
         builder.envs(&command.environment);
-        if let Some(directory) = command.working_directory.as_deref()
-            && Path::new(directory).exists()
-        {
+        if let Some(directory) = command.working_directory.as_deref() {
+            // A missing cwd is a failure, never a silent fallback: `Command` would otherwise
+            // run the child in this process' directory.
+            if !Self::ensure_working_directory(directory) {
+                on_event(OperationEvent::Failed(format!(
+                    "no se puede usar el directorio de trabajo {directory}"
+                )));
+                return;
+            }
             builder.current_dir(directory);
         }
         builder.stdin(Stdio::null());
@@ -186,7 +215,12 @@ impl CommandRunning for ProcessCommandRunner {
                 .ok()
             })
             .flatten()
-            .map(|owned| (Some(File::from(owned.master)), Some(File::from(owned.slave))))
+            .map(|owned| {
+                (
+                    Some(File::from(owned.master)),
+                    Some(File::from(owned.slave)),
+                )
+            })
             .unwrap_or((None, None));
         // `Stdio::from` takes the slave File; spawn closes the parent copy, so the master
         // sees EIO/EOF as soon as the child exits.

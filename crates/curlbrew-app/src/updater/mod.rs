@@ -27,6 +27,11 @@ use sha2::{Digest, Sha256};
 pub const MAX_ZIP_BYTES: u64 = 80 * 1024 * 1024;
 /// Tamaño máximo del bundle ya expandido (200 MB).
 pub const MAX_EXPANDED_BYTES: u64 = 200 * 1024 * 1024;
+/// Entradas que puede tener el zip. Un `Curlbrew.app` real trae unos cientos (el binario y sus
+/// recursos); decenas de miles de entradas solo sirven para agotar rutas o inodos.
+pub const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+/// Profundidad máxima al recorrer un bundle. Un `.app` real no pasa de ~10 niveles.
+pub const MAX_TREE_DEPTH: usize = 64;
 /// Saltos de redirección que se siguen a mano antes de rendirse.
 pub const MAX_REDIRECTS: usize = 5;
 /// Tamaño máximo de la respuesta JSON del feed de GitHub (4 MB).
@@ -149,13 +154,31 @@ fn plist_version(xml: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// Host de una URL `https`, ya normalizado a minúsculas. Cualquier otro esquema no vale.
+/// Host of a URL `https`, ya normalizado a minúsculas. Cualquier otro esquema no vale.
+///
+/// La autoridad se rechaza entera si contiene `\`, espacios o caracteres de control: los parsers
+/// WHATWG tratan `\` como separador de ruta en URLs especiales, así que
+/// `https://evil.example\@github.com/x.zip` es `evil.example` para el cliente HTTP y `github.com`
+/// para un `rsplit_once('@')` ingenuo. Un esquema en mayúsculas también se acepta, porque
+/// cualquier cliente lo normaliza.
 pub fn https_host(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("HTTPS://"))
+        .or_else(|| url.strip_prefix("Https://"))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    if authority.is_empty()
+        || authority.contains('\\')
+        || authority.contains(' ')
+        || authority.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     let host = host_port.split(':').next().unwrap_or("");
-    if host.is_empty() || host.contains('\\') || host.contains(' ') || host.starts_with('.') {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
         return None;
     }
     Some(host.to_ascii_lowercase())
@@ -163,7 +186,8 @@ pub fn https_host(url: &str) -> Option<String> {
 
 /// Valida una URL de descarga: `https` y host en [`ALLOWED_HOSTS`]. Devuelve el host aceptado.
 pub fn validate_redirect_url(url: &str) -> Result<String, AppUpdateError> {
-    let host = https_host(url).ok_or_else(|| AppUpdateError::Redirect("un sitio sin https".to_owned()))?;
+    let host =
+        https_host(url).ok_or_else(|| AppUpdateError::Redirect("un sitio sin https".to_owned()))?;
     let allowed: HashSet<&str> = ALLOWED_HOSTS.into_iter().collect();
     if allowed.contains(host.as_str()) {
         Ok(host)
@@ -249,7 +273,9 @@ mod tests {
     #[test]
     fn validate_redirect_url_accepts_only_github_release_hosts() {
         assert_eq!(
-            validate_redirect_url("https://github.com/Izzy2024/curl-brew/releases/download/v1/Curlbrew-1.0.0.zip"),
+            validate_redirect_url(
+                "https://github.com/Izzy2024/curl-brew/releases/download/v1/Curlbrew-1.0.0.zip"
+            ),
             Ok("github.com".to_owned())
         );
         assert_eq!(
@@ -264,10 +290,24 @@ mod tests {
             validate_redirect_url("https://evil.example.com/Curlbrew.zip"),
             Err(AppUpdateError::Redirect(_))
         ));
+        // Una barra invertida hace que un parser WHATWG lea `evil.example` como autoridad;
+        // el validador no debe aceptarla como github.com.
         assert!(matches!(
-            validate_redirect_url("https://github.com.evil.example/x.zip"),
+            validate_redirect_url("https://evil.example\\@github.com/x.zip"),
             Err(AppUpdateError::Redirect(_))
         ));
+        assert!(matches!(
+            validate_redirect_url("https://github.com\\@evil.example/x.zip"),
+            Err(AppUpdateError::Redirect(_))
+        ));
+        assert!(matches!(
+            validate_redirect_url("https://github.com./x.zip"),
+            Err(AppUpdateError::Redirect(_))
+        ));
+        assert_eq!(
+            validate_redirect_url("Https://objects.githubusercontent.com/x.zip"),
+            Ok("objects.githubusercontent.com".to_owned())
+        );
     }
 
     #[test]
@@ -318,11 +358,15 @@ mod tests {
             None
         );
         assert_eq!(
-            bundle_from_exe_path(&PathBuf::from("/Applications/Curlbrew.app/Contents/MacOS/Other")),
+            bundle_from_exe_path(&PathBuf::from(
+                "/Applications/Curlbrew.app/Contents/MacOS/Other"
+            )),
             None
         );
         assert_eq!(
-            bundle_from_exe_path(&PathBuf::from("/Applications/Curlbrew.app/Resources/Curlbrew")),
+            bundle_from_exe_path(&PathBuf::from(
+                "/Applications/Curlbrew.app/Resources/Curlbrew"
+            )),
             None
         );
     }

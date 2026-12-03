@@ -21,8 +21,9 @@ pub struct AppRelease {
     pub download_url: String,
     /// Release notes page.
     pub notes_url: String,
-    /// `sha256:<64 hex>` from the asset digest, when present and well-formed.
-    pub sha256: Option<String>,
+    /// `sha256:<64 hex>` from the asset digest: always present, because a release that cannot be
+    /// verified is not offered.
+    pub sha256: String,
 }
 
 /// Why the feed did not yield a release.
@@ -33,6 +34,9 @@ pub enum AppUpdateFailure {
     /// The release does not ship the expected zip (wrong name, foreign host, userinfo,
     /// query or fragment in the URL).
     NoZip(String),
+    /// The zip is there but carries no usable `sha256:` digest, so its contents cannot be tied
+    /// to anything published out of band.
+    NoDigest(String),
     /// Kept for parity with the Swift enum; the current validation folds every bad URL into
     /// [`AppUpdateFailure::NoZip`].
     RejectedUrl,
@@ -45,6 +49,10 @@ impl std::fmt::Display for AppUpdateFailure {
             Self::NoZip(version) => {
                 write!(f, "La release {version} no incluye Curlbrew-{version}.zip")
             }
+            Self::NoDigest(version) => write!(
+                f,
+                "La release {version} no publica el SHA-256 de su zip, así que no se puede verificar"
+            ),
             Self::RejectedUrl => {
                 f.write_str("La descarga no apunta a la release de Izzy2024/curl-brew")
             }
@@ -112,11 +120,20 @@ impl AppUpdateFeed {
         if !Self::is_download_url(url, version, &name) {
             return Err(Self::no_zip(version));
         }
-        let notes_url = format!("https://github.com/{}/releases/tag/v{version}", Self::REPOSITORY);
-        let sha256 = asset
+        let notes_url = format!(
+            "https://github.com/{}/releases/tag/v{version}",
+            Self::REPOSITORY
+        );
+        // Without a digest there is no way to tie the downloaded bytes to anything published
+        // outside this response, and `codesign --verify` on an ad-hoc signature proves nothing
+        // about who built the bundle. Refuse the update instead of installing unverified code.
+        let Some(sha256) = asset
             .get("digest")
             .and_then(Value::as_str)
-            .and_then(Self::parse_sha256_digest);
+            .and_then(Self::parse_sha256_digest)
+        else {
+            return Err(AppUpdateFailure::NoDigest(version.to_owned()));
+        };
         Ok(Some(AppRelease {
             version: version.to_owned(),
             tag: tag.to_owned(),

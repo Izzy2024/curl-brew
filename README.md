@@ -45,7 +45,7 @@ The validation is the same one the Swift versions used, so an installed 0.3.x up
 3. If there is a newer version, the button becomes **Update to X.Y.Z**. The sheet shows the zip URL.
 4. **Update** downloads that zip, verifies its SHA-256 digest when the release publishes one, checks it contains `Curlbrew.app` with identifier `app.curlbrew.macos`, executable `Curlbrew` and that version, on arm64, replaces the running copy and reopens it.
 
-The log at the bottom records the commands (`ditto`, `lipo`, `codesign`, `xattr`). If GitHub has no releases yet, the notice says no version has been published.
+The log at the bottom records the steps: the SHA-256 check, the bounded zip extraction, and the `lipo`, `codesign` and `xattr` commands. If GitHub has no releases yet, the notice says no version has been published.
 
 ### How to publish it
 

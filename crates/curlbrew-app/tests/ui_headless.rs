@@ -165,7 +165,7 @@ fn the_app_update_dialog_explains_a_copy_that_cannot_be_replaced() {
             asset_name: "Curlbrew-1.1.0.zip".to_owned(),
             download_url: "https://github.com/Izzy2024/curl-brew/releases/download/v1.1.0/Curlbrew-1.1.0.zip".to_owned(),
             notes_url: "https://github.com/Izzy2024/curl-brew/releases/tag/v1.1.0".to_owned(),
-            sha256: None,
+            sha256: "a".repeat(64),
         });
     });
     rt.frame(0.0);
@@ -205,7 +205,7 @@ fn app_update_lives_only_in_the_sidebar_footer() {
             asset_name: "Curlbrew-1.2.0.zip".to_owned(),
             download_url: "https://github.com/Izzy2024/curl-brew/releases/download/v1.2.0/Curlbrew-1.2.0.zip".to_owned(),
             notes_url: "https://github.com/Izzy2024/curl-brew/releases/tag/v1.2.0".to_owned(),
-            sha256: None,
+            sha256: "a".repeat(64),
         });
     });
     rt.frame(0.0);
