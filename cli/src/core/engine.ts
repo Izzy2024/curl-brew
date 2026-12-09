@@ -11,7 +11,7 @@
  * before running anything.
  */
 
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
@@ -73,14 +73,25 @@ export function findEngineBinary(appDir: string = appDirectory()): string | null
   if (isExecutable(packaged)) return packaged;
 
   const workspace = path.resolve(appDir, "..");
-  const candidates = [
+  // Pick the newest executable across official CARGO_TARGET_DIR and workspace ./target
+  // (forks such as huacnlee/cargo ignore CARGO_TARGET_DIR and write binaries to ./target).
+  const releaseCandidates = [
     path.join("/tmp/curlbrew-cargo-target", "release", ENGINE_NAME),
-    path.join("/tmp/curlbrew-cargo-target", "debug", ENGINE_NAME),
     path.join(workspace, "target", "release", ENGINE_NAME),
+  ];
+  const debugCandidates = [
+    path.join("/tmp/curlbrew-cargo-target", "debug", ENGINE_NAME),
     path.join(workspace, "target", "debug", ENGINE_NAME),
   ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && isExecutable(candidate)) return candidate;
+  for (const group of [releaseCandidates, debugCandidates]) {
+    let newest: { file: string; mtimeMs: number } | null = null;
+    for (const candidate of group) {
+      if (existsSync(candidate) && isExecutable(candidate)) {
+        const mtimeMs = statSync(candidate).mtimeMs;
+        if (!newest || mtimeMs > newest.mtimeMs) newest = { file: candidate, mtimeMs };
+      }
+    }
+    if (newest) return newest.file;
   }
 
   return fromPath(ENGINE_NAME);

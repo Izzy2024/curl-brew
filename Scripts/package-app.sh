@@ -35,11 +35,26 @@ esac
 
 cargo build "${cargo_args[@]}" -p curlbrew-app --manifest-path "$root/Cargo.toml"
 
-# [[bin]] del crate se llama Curlbrew, así que cargo deja el ejecutable con ese
-# nombre en el directorio del perfil.
-binary="$CARGO_TARGET_DIR/$profile_dir/Curlbrew"
-if [[ ! -x "$binary" ]]; then
-  echo "no está el binario de Curlbrew en $binary" >&2
+# [[bin]] del crate se llama Curlbrew. Cargo oficial usa $CARGO_TARGET_DIR, pero
+# forks como huacnlee/cargo ignoran CARGO_TARGET_DIR y dejan el binario en $root/target.
+# Aceptamos ambos eligiendo el target_directory que reporte cargo (o el ejecutable más reciente).
+detected_target=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' \
+  < <(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" 2>/dev/null) 2>/dev/null || true)
+
+binary=""
+if [[ -n "$detected_target" && -x "$detected_target/$profile_dir/Curlbrew" ]]; then
+  binary="$detected_target/$profile_dir/Curlbrew"
+else
+  for candidate in "$CARGO_TARGET_DIR/$profile_dir/Curlbrew" "$root/target/$profile_dir/Curlbrew"; do
+    if [[ -x "$candidate" ]]; then
+      if [[ -z "$binary" || "$candidate" -nt "$binary" ]]; then
+        binary="$candidate"
+      fi
+    fi
+  done
+fi
+if [[ -z "$binary" || ! -x "$binary" ]]; then
+  echo "no está el binario de Curlbrew ni en $CARGO_TARGET_DIR/$profile_dir ni en $root/target/$profile_dir" >&2
   exit 1
 fi
 

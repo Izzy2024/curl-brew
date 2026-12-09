@@ -110,6 +110,32 @@ build_cli() {
   ) || die "npm run build failed in cli/"
 }
 
+resolve_engine_binary() {
+  local detected=""
+  if command -v cargo >/dev/null 2>&1; then
+    detected="$(
+      cd "$REPO_ROOT" &&
+      CARGO_TARGET_DIR="$TARGET_DIR" cargo metadata --no-deps --format-version 1 2>/dev/null |
+        node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{console.log(JSON.parse(s).target_directory||"")}catch{}})' 2>/dev/null || true
+    )"
+  fi
+  if [ -n "$detected" ] && [ -x "$detected/release/curlbrew-engine" ]; then
+    printf '%s\n' "$detected/release/curlbrew-engine"
+    return 0
+  fi
+  local best=""
+  local candidate
+  for candidate in "$TARGET_DIR/release/curlbrew-engine" "$REPO_ROOT/target/release/curlbrew-engine"; do
+    if [ -x "$candidate" ]; then
+      if [ -z "$best" ] || [ "$candidate" -nt "$best" ]; then
+        best="$candidate"
+      fi
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+}
+
 stage() {
   local engine_built="$1"
   local stage_dir="$INSTALL_DIR.new.$$"
@@ -139,7 +165,9 @@ stage() {
   fi
 
   if [ "$engine_built" = "1" ]; then
-    cp "$TARGET_DIR/release/curlbrew-engine" "$stage_dir/bin/curlbrew-engine"
+    local engine_bin
+    engine_bin="$(resolve_engine_binary)" || die "curlbrew-engine binary not found in $TARGET_DIR/release or $REPO_ROOT/target/release"
+    cp "$engine_bin" "$stage_dir/bin/curlbrew-engine"
     chmod +x "$stage_dir/bin/curlbrew-engine"
   fi
 
