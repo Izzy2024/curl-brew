@@ -1,0 +1,15 @@
+[package]
+name = "curlbrew-engine"
+description = "NDJSON engine that exposes Curlbrew's providers, catalog and safety invariants to the CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+curlbrew-core = { workspace = true }
+curlbrew-providers = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

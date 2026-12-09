@@ -1,0 +1,66 @@
+{
+  "name": "curlbrew",
+  "version": "1.1.0",
+  "description": "See what your Mac's package managers have installed, find what is out of date, and update or remove it from the terminal.",
+  "keywords": [
+    "macos",
+    "homebrew",
+    "npm",
+    "pnpm",
+    "bun",
+    "packages",
+    "package-manager",
+    "updates",
+    "tui",
+    "terminal",
+    "cli"
+  ],
+  "license": "MIT",
+  "author": "the curlbrew authors",
+  "main": "dist/main.js",
+  "bin": {
+    "curlbrew": "bin/curlbrew.cjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "start": "tsc -p tsconfig.json && node bin/curlbrew.cjs",
+    "demo": "tsc -p tsconfig.json && node bin/curlbrew.cjs --demo",
+    "plain": "tsc -p tsconfig.json && node bin/curlbrew.cjs --plain",
+    "test": "node --test \"test/*.test.js\"",
+    "prepack": "npm run build",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@zenbu-labs/pixel": "0.2.24",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.0",
+    "typescript": "^5.5.0"
+  },
+  "trustedDependencies": [
+    "@zenbu-labs/pixel"
+  ],
+  "allowScripts": {
+    "@zenbu-labs/pixel": true
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ]
+}

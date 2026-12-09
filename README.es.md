@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-App nativa de macOS para ver y administrar **Homebrew, npm, pnpm y bun**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
+App nativa de macOS **y CLI interactivo de terminal** para ver y administrar **Homebrew, npm, pnpm y bun**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
 
 La idea es la de [BrewUI](https://github.com/Homebrew/brewui): una ventana para quien no quiere vivir en la terminal, **sin esconder qué se va a ejecutar**. Cada acción muestra el comando exacto y pide confirmación antes de correrlo.
 
@@ -21,6 +21,46 @@ Más documentación: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](C
 - macOS 14 (Sonoma) o posterior
 - **Apple Silicon** (M1–M5). El binario es arm64; no hay slice Intel.
 - Para compilar desde código fuente: toolchain de Rust (`rustup`; esta máquina compila con rustc 1.100).
+- Para el CLI interactivo (`curlbrew`): Node.js 20.11+ (`brew install node`) y una terminal compatible con el protocolo gráfico de Kitty (Ghostty, kitty, WezTerm, iTerm2 o Rex) para el renderizado en píxeles; en otras terminales degrada automáticamente a vista de texto/celdas.
+
+## Versión CLI (`curlbrew`)
+
+Curlbrew incluye una interfaz gráfica de terminal hecha con TypeScript, React 18 y [`@zenbu-labs/pixel`](https://www.npmjs.com/package/@zenbu-labs/pixel), conectada por NDJSON al mismo motor Rust `#![forbid(unsafe_code)]` (`crates/curlbrew-engine`) para conservar exactamente las mismas garantías de seguridad que la app de escritorio.
+
+### Instalar el CLI
+
+```bash
+git clone https://github.com/Izzy2024/curl-brew.git
+cd curl-brew
+./Scripts/install-cli.sh
+```
+
+Compila `curlbrew-engine` (release) y `cli/`, los instala en `~/.curlbrew-cli` y crea el enlace `~/.local/bin/curlbrew` sin necesidad de `sudo`. Para desinstalarlo: `./Scripts/install-cli.sh --uninstall`.
+
+### Uso del CLI
+
+```bash
+curlbrew              # interfaz gráfica interactiva en terminal
+curlbrew --demo       # catálogo de ejemplo; no lee ni modifica nada
+curlbrew --dry-run    # inventario real; simula sin ejecutar comandos
+curlbrew --plain      # resumen en texto plano de gestores, updates y curl
+curlbrew --json       # inventario y actualizaciones en JSON
+```
+
+### Atajos del CLI
+
+| Tecla | Acción |
+| --- | --- |
+| `↑↓` / `jk` | Moverse entre gestores o paquetes |
+| `→` / `Enter` / `Tab` | Cambiar entre barra lateral y lista |
+| `r` | Volver a buscar **actualizaciones de dependencias** (cabecera principal) |
+| `v` | Comprobar **versión de Curlbrew CLI** en GitHub Releases (pie de barra lateral) |
+| `/` · `f` · `s` · `t` | Buscar · solo updates · cambiar orden · filtrar tipo |
+| `u` · `U` · `i` · `⌫` | Actualizar · actualizar todo · instalar remoto · desinstalar (doble pulsación con comando exacto a la vista) |
+| `c` · `e` · `o` | Copiar comando · copiar error (y comandos sugeridos) · abrir web/docs |
+| `l` · `L` · `C` · `x` | Mostrar/ocultar registro · copiar log · limpiar log · detener operación |
+| `+` / `-` / `0` | Aumentar / reducir / restablecer tamaño de letra |
+| `q` / `Ctrl+C` | Salir |
 
 ## Instalar
 
@@ -72,8 +112,11 @@ cd curl-brew
 
 make test     # cargo test --workspace
 make clippy   # cargo clippy --workspace --all-targets -- -D warnings
+make engine   # compila curlbrew-engine en release (backend NDJSON del CLI)
 make app      # compila y firma Curlbrew.app
 make snap     # regenera las capturas headless de la UI
+
+cd cli && npm install && npm run build && npm test
 
 open Curlbrew.app
 ```
@@ -126,12 +169,14 @@ Nada corre a ciegas:
 crates/
   curlbrew-core/        modelos, localizador de binarios, ejecutor argv (PTY), orden, progreso, feed de updates
   curlbrew-providers/    Homebrew, npm, pnpm, bun y el catálogo allowlist de instaladores curl
-  curlbrew-app/          interfaz Rune y AppModel
+  curlbrew-engine/       motor NDJSON sobre stdin/stdout para exponer core + providers al CLI
+  curlbrew-app/          interfaz de escritorio Rune y AppModel
+cli/                     CLI interactivo en TypeScript + React 18 + @zenbu-labs/pixel
 Tests/Fixtures/          salida real de cada CLI, capturada
-Scripts/                 package-app.sh (bundle + firma), package-dmg.sh
+Scripts/                 package-app.sh, package-dmg.sh, install-cli.sh
 .github/workflows/       release.yml publica una release al etiquetar vX.Y.Z
 Resources/               icono de la app
-docs/migration/          baseline.md (línea Swift antes del port), rune-pin.md (pin de la dependencia Rune)
+docs/                    planes de arquitectura, baseline Swift y pin de Rune
 Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 ```
 
@@ -139,7 +184,9 @@ Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 | --- | --- |
 | `curlbrew-core` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `VersionText`, `BinaryLocator`, `ProcessCommandRunner` (PTY + `CancelToken`), `ProgressParser`, `AppUpdateFeed`, `UpgradeBatch` |
 | `curlbrew-providers` | un `PackageProvider` por gestor; `ProviderCatalog`; `CurlCatalog` con `AllowlistedShellRunner` para los instaladores oficiales |
+| `curlbrew-engine` | servidor NDJSON con re-planificación y verificación `expected_commands` en servidor, progreso en vivo y `CancelToken` |
 | `curlbrew-app` | `RootView` (barra lateral), `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, `AppModel` (estado y operaciones) |
+| `cli/` | TUI en `@zenbu-labs/pixel` + React 18 (barra dot-matrix de progreso, errores copiables, registro en vivo, `--demo`/`--dry-run`/`--plain`/`--json`, comprobador de versión CLI) |
 
 El port a Rust se escribió 1:1 contra las fuentes Swift que siguen bajo `Sources/` como referencia; `docs/migration/baseline.md` captura la línea de partida. La arquitectura, el modelo de concurrencia y el plan de tests están documentados en [DOCUMENTATION.md](DOCUMENTATION.md).
 

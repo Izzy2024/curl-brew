@@ -1,0 +1,635 @@
+"use strict";
+
+/**
+ * Unit and smoke tests for the CLI core (Lane B).
+ *
+ * Runs against the compiled output (`dist/`), so build first:
+ *   npm run build && npm test
+ */
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { test, describe } = require("node:test");
+
+const ROOT = path.resolve(__dirname, "..");
+const dist = (...parts) => path.join(ROOT, "dist", ...parts);
+
+const { compareVersions, cleanName, kindLabel, plural, tilde, truncate } = require(dist("core", "format.js"));
+const { arrangePackages, availableKinds, nextKindFilter, nextSort } = require(dist("core", "ordering.js"));
+const { createDemoClient } = require(dist("core", "demo.js"));
+const { emptyScanSnapshot, indexUpgrades } = require(dist("core", "types.js"));
+const { SECTIONS, SECTION, PROVIDER_IDS } = require(dist("core", "categories.js"));
+const { findEngineBinary, MISSING_ENGINE_MESSAGE } = require(dist("core", "engine.js"));
+
+function runBin(args, env = {}) {
+  return spawnSync(process.execPath, [path.join(ROOT, "bin", "curlbrew.cjs"), ...args], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+    timeout: 60_000,
+  });
+}
+
+function pkg(provider, kind, name, version, summary = "", location = null) {
+  return {
+    id: `${provider}\t${kind}\t${name}`,
+    name,
+    version,
+    provider,
+    kind,
+    summary,
+    location,
+  };
+}
+
+function scanOnce(client) {
+  const events = [];
+  return new Promise((resolve, reject) => {
+    const handle = client.scan((event) => events.push(event));
+    handle.done.then(() => resolve(events)).catch(reject);
+  });
+}
+
+function collectEvents(client, action, expected, dryRun) {
+  const events = [];
+  const handle = client.execute(action, expected, dryRun, (event) => events.push(event));
+  return handle.done.then((result) => ({ result, events }));
+}
+
+describe("format", () => {
+  test("compareVersions compares numeric chunks, not text", () => {
+    assert.ok(compareVersions("1.10.0", "1.9.2") > 0);
+    assert.ok(compareVersions("1.9.2", "1.10.0") < 0);
+    assert.equal(compareVersions("1.2.3", "1.2.3"), 0);
+    assert.ok(compareVersions("2.0.0", "2.0.0-beta") < 0, "more chunks wins");
+    assert.ok(compareVersions("1.0.0-beta", "1.0.0-alpha") > 0);
+    assert.ok(compareVersions("10.0.0", "9.0.0") > 0);
+    assert.ok(compareVersions("1.0.0-2", "1.0.0-10") < 0);
+  });
+
+  test("tilde, truncate, kindLabel, plural and cleanName", () => {
+    const home = "/Users/someone";
+    assert.equal(tilde(`${home}/.bun/bin/bun`, home), "~/.bun/bin/bun");
+    assert.equal(tilde(home, home), "~");
+    assert.equal(tilde("/opt/homebrew/bin/brew", home), "/opt/homebrew/bin/brew");
+    assert.equal(truncate("hello world", 20), "hello world");
+    assert.equal(truncate("hello world", 8), "hello w…");
+    assert.equal(truncate("abc", 0), "");
+    assert.equal(kindLabel("globalPackage"), "global");
+    assert.equal(kindLabel("formula"), "formula");
+    assert.equal(plural(1, "package"), "1 package");
+    assert.equal(plural(3, "package"), "3 packages");
+    assert.equal(plural(10, "formula", "formulae"), "10 formulae");
+    assert.equal(cleanName("  a\u0000b\n c  "), "a b c");
+  });
+});
+
+describe("ordering", () => {
+  const packages = [
+    pkg("homebrew", "formula", "jq", "1.7.1", "JSON processor"),
+    pkg("homebrew", "formula", "bat", "0.24.0", "cat clone"),
+    pkg("homebrew", "cask", "ghostty", "1.0.1", "Terminal"),
+    pkg("npm", "globalPackage", "typescript", "5.7.2", "TypeScript compiler"),
+  ];
+  const upgrades = indexUpgrades([
+    {
+      id: packages[0].id,
+      name: "jq",
+      provider: "homebrew",
+      kind: "formula",
+      installed_version: "1.7.1",
+      available_version: "1.8.0",
+      pinned: false,
+    },
+    {
+      id: packages[3].id,
+      name: "typescript",
+      provider: "npm",
+      kind: "globalPackage",
+      installed_version: "5.7.2",
+      available_version: "5.7.3",
+      pinned: false,
+    },
+  ]);
+
+  test("updatesFirst puts packages with upgrades first, then by name", () => {
+    const rows = arrangePackages(packages, upgrades, {
+      query: "",
+      updatesOnly: false,
+      kindFilter: "all",
+      sort: "updatesFirst",
+    });
+    assert.deepEqual(
+      rows.map((row) => row.name),
+      ["jq", "typescript", "bat", "ghostty"]
+    );
+  });
+
+  test("name is case-insensitive and version is newest first", () => {
+    const byName = arrangePackages(packages, upgrades, {
+      query: "",
+      updatesOnly: false,
+      kindFilter: "all",
+      sort: "name",
+    });
+    assert.deepEqual(
+      byName.map((row) => row.name),
+      ["bat", "ghostty", "jq", "typescript"]
+    );
+    const byVersion = arrangePackages(packages, upgrades, {
+      query: "",
+      updatesOnly: false,
+      kindFilter: "all",
+      sort: "version",
+    });
+    assert.deepEqual(
+      byVersion.map((row) => row.name),
+      ["typescript", "jq", "ghostty", "bat"]
+    );
+  });
+
+  test("query matches name and summary, case-insensitively", () => {
+    const rows = arrangePackages(packages, upgrades, {
+      query: "CLONE",
+      updatesOnly: false,
+      kindFilter: "all",
+      sort: "name",
+    });
+    assert.deepEqual(
+      rows.map((row) => row.name),
+      ["bat"]
+    );
+    const byName = arrangePackages(packages, upgrades, {
+      query: "TYPEScript",
+      updatesOnly: false,
+      kindFilter: "all",
+      sort: "name",
+    });
+    assert.equal(byName.length, 1);
+  });
+
+  test("updatesOnly and kindFilter narrow the list", () => {
+    const pending = arrangePackages(packages, upgrades, {
+      query: "",
+      updatesOnly: true,
+      kindFilter: "all",
+      sort: "updatesFirst",
+    });
+    assert.deepEqual(
+      pending.map((row) => row.name),
+      ["jq", "typescript"]
+    );
+    const casks = arrangePackages(packages, upgrades, {
+      query: "",
+      updatesOnly: false,
+      kindFilter: "cask",
+      sort: "updatesFirst",
+    });
+    assert.deepEqual(
+      casks.map((row) => row.name),
+      ["ghostty"]
+    );
+  });
+
+  test("availableKinds and the sort/kind cycles", () => {
+    assert.deepEqual(availableKinds(packages), ["formula", "cask", "globalPackage"]);
+    assert.equal(nextSort("updatesFirst"), "name");
+    assert.equal(nextSort("name"), "version");
+    assert.equal(nextSort("version"), "updatesFirst");
+    assert.equal(nextKindFilter("all", ["formula", "cask"]), "formula");
+    assert.equal(nextKindFilter("cask", ["formula", "cask"]), "all");
+  });
+});
+
+describe("categories", () => {
+  test("sections are ordered and complete", () => {
+    assert.deepEqual(
+      SECTIONS.map((section) => section.id),
+      ["overview", "homebrew", "npm", "pnpm", "bun", "installers"]
+    );
+    assert.deepEqual(SECTION.overview.color, [251, 191, 36]);
+    assert.deepEqual(SECTION.installers.color, [34, 211, 238]);
+    assert.deepEqual(PROVIDER_IDS, ["homebrew", "npm", "pnpm", "bun"]);
+    for (const section of SECTIONS) {
+      assert.ok(section.name.length > 0);
+      assert.ok(section.blurb.length > 0);
+      assert.equal(section.color.length, 3);
+    }
+  });
+
+  test("emptyScanSnapshot starts idle with empty maps", () => {
+    const scan = emptyScanSnapshot();
+    assert.equal(scan.phase, "idle");
+    assert.deepEqual(scan.packages, {});
+    assert.deepEqual(scan.upgrades, {});
+    assert.deepEqual(scan.installers, []);
+  });
+});
+
+describe("engine discovery", () => {
+  test("findEngineBinary honours CURLBREW_ENGINE_BIN and never throws", () => {
+    const previous = process.env.CURLBREW_ENGINE_BIN;
+    process.env.CURLBREW_ENGINE_BIN = path.join(ROOT, "missing-engine");
+    try {
+      const found = findEngineBinary(ROOT);
+      // Either null or a real binary found through PATH/target dirs; never the missing override.
+      assert.notEqual(found, path.join(ROOT, "missing-engine"));
+    } finally {
+      if (previous === undefined) delete process.env.CURLBREW_ENGINE_BIN;
+      else process.env.CURLBREW_ENGINE_BIN = previous;
+    }
+    assert.match(MISSING_ENGINE_MESSAGE, /curlbrew-engine binary not found/);
+  });
+});
+
+describe("demo backend", () => {
+  test("scan streams snapshots, packages, installers and upgrades", async () => {
+    const client = createDemoClient();
+    try {
+      const events = await scanOnce(client);
+      const kinds = events.map((event) => event.event);
+      assert.equal(kinds[0], "scan_progress");
+      assert.equal(kinds[kinds.length - 1], "scan_done");
+
+      const snapshots = events.filter((event) => event.event === "provider_snapshot");
+      assert.deepEqual(
+        snapshots.map((event) => event.snapshot.id),
+        PROVIDER_IDS
+      );
+      for (const snapshot of snapshots) {
+        assert.equal(snapshot.snapshot.status, "available");
+        assert.ok(snapshot.snapshot.package_count > 0);
+      }
+
+      const packages = events.filter((event) => event.event === "packages");
+      assert.equal(packages.length, 4);
+      for (const frame of packages) {
+        assert.ok(frame.items.length > 0);
+        for (const item of frame.items) {
+          assert.equal(item.id, `${item.provider}\t${item.kind}\t${item.name}`);
+        }
+      }
+
+      const installers = events.find((event) => event.event === "installers");
+      assert.ok(installers.items.length >= 5);
+      assert.ok(installers.items.some((entry) => entry.id === "magpie" && entry.installed));
+      assert.ok(installers.items.some((entry) => entry.id === "deno" && !entry.installed));
+
+      const upgrades = events.find((event) => event.event === "upgrades");
+      assert.ok(upgrades.items.length >= 6, "at least six pending updates");
+      assert.ok(upgrades.items.some((row) => row.pinned), "one pinned formula");
+
+      const done = events[events.length - 1];
+      assert.equal(done.cancelled, false);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("details and search answer like the engine", async () => {
+    const client = createDemoClient();
+    try {
+      const jq = pkg("homebrew", "formula", "jq", "1.7.1", "JSON");
+      const details = await client.details(jq);
+      assert.match(details.homepage, /jqlang/);
+      assert.deepEqual(details.dependencies, ["oniguruma"]);
+      assert.equal(details.location, null);
+
+      const results = await client.search("homebrew", "fd");
+      assert.ok(results.length >= 1);
+      assert.ok(results.every((row) => row.provider === "homebrew"));
+      assert.ok(results.some((row) => row.name === "fd"));
+
+      const none = await client.search("npm", "zzzz-not-a-package");
+      assert.deepEqual(none, []);
+
+      await assert.rejects(() => client.search("npm", "   "), /búsqueda/);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("plans exact verbatim commands", async () => {
+    const client = createDemoClient();
+    try {
+      const upgrade = await client.plan({
+        kind: "upgrade",
+        provider: "homebrew",
+        pkg_kind: "formula",
+        name: "jq",
+      });
+      assert.equal(upgrade.commands.length, 1);
+      assert.equal(upgrade.commands[0].display, "/opt/homebrew/bin/brew upgrade --formula -- jq");
+      assert.deepEqual(upgrade.commands[0].argv, [
+        "/opt/homebrew/bin/brew",
+        "upgrade",
+        "--formula",
+        "--",
+        "jq",
+      ]);
+
+      const cask = await client.plan({
+        kind: "uninstall",
+        provider: "homebrew",
+        pkg_kind: "cask",
+        name: "ghostty",
+      });
+      assert.match(cask.commands[0].display, /uninstall --cask -- ghostty$/);
+
+      const npm = await client.plan({
+        kind: "upgrade",
+        provider: "npm",
+        pkg_kind: "globalPackage",
+        name: "typescript",
+      });
+      assert.match(npm.commands[0].display, /npm install --global -- typescript@latest$/);
+
+      const pnpm = await client.plan({
+        kind: "upgrade",
+        provider: "pnpm",
+        pkg_kind: "globalPackage",
+        name: "turbo",
+      });
+      assert.match(pnpm.commands[0].display, /pnpm update --global -- turbo$/);
+
+      const bun = await client.plan({
+        kind: "upgrade",
+        provider: "bun",
+        pkg_kind: "globalPackage",
+        name: "wrangler",
+      });
+      assert.match(bun.commands[0].display, /bun update --global -- wrangler$/);
+
+      const all = await client.plan({ kind: "upgrade_all", provider: null });
+      assert.ok(all.commands.length >= 3);
+      assert.match(all.title, /^Actualizar todo \(\d+ paquetes\)$/);
+      assert.match(all.warning ?? "", /continúa con el siguiente/);
+      assert.ok(all.commands.every((entry) => entry.argv.length > 0));
+      assert.ok(all.commands.every((entry) => !entry.display.includes("libpq")), "pinned stays out");
+      assert.deepEqual(
+        all.commands.map((entry) => entry.display).sort(),
+        [
+          "/opt/homebrew/bin/brew upgrade --cask -- ghostty",
+          "/opt/homebrew/bin/brew upgrade --formula -- jq",
+          "/opt/homebrew/bin/brew upgrade --formula -- neovim",
+          "/opt/homebrew/bin/npm install --global -- typescript@latest",
+          "~/.bun/bin/bun update --global -- wrangler",
+          "~/.local/share/pnpm/pnpm update --global -- turbo",
+        ].sort()
+      );
+      assert.equal(all.commands.length, 6);
+
+      const install = await client.plan({
+        kind: "install",
+        provider: "homebrew",
+        pkg_kind: "formula",
+        name: "zellij",
+      });
+      assert.match(install.commands[0].display, /brew install --formula -- zellij$/);
+
+      const tool = await client.plan({ kind: "curl_install", installer_id: "deno" });
+      assert.equal(
+        tool.commands[0].display,
+        '/bin/zsh -lc "curl -fsSL https://deno.land/install.sh | sh"'
+      );
+
+      const uninstallTool = await client.plan({ kind: "curl_uninstall", installer_id: "magpie" });
+      assert.match(uninstallTool.commands[0].display, /--uninstall/);
+
+      await assert.rejects(
+        () =>
+          client.plan({
+            kind: "upgrade",
+            provider: "homebrew",
+            pkg_kind: "formula",
+            name: "--force",
+          }),
+        /no es válido/
+      );
+      await assert.rejects(() => client.plan({ kind: "curl_uninstall", installer_id: "homebrew" }), /desinstalador/);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("execute refuses a plan that does not match expected_commands", async () => {
+    const client = createDemoClient();
+    try {
+      const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
+      const mismatch = await collectEvents(client, action, ["rm -rf /"], true);
+      assert.equal(mismatch.result.succeeded, false);
+      assert.equal(mismatch.result.cancelled, false);
+      assert.ok(mismatch.events.some((event) => event.event === "error"));
+
+      const empty = await collectEvents(client, action, [], true);
+      assert.equal(empty.result.succeeded, false);
+
+      // A refused execute must not have changed anything.
+      const plan = await client.plan(action);
+      assert.equal(plan.commands[0].display, "/opt/homebrew/bin/brew upgrade --formula -- jq");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("dry run reports every step and changes nothing", async () => {
+    const client = createDemoClient();
+    try {
+      const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
+      const plan = await client.plan(action);
+      const expected = plan.commands.map((entry) => entry.display);
+      const { result, events } = await collectEvents(client, action, expected, true);
+
+      assert.deepEqual(result, { succeeded: true, cancelled: false, summary: "1/1 completados" });
+      assert.ok(events.some((event) => event.event === "op_started"));
+      assert.ok(events.some((event) => event.event === "op_stdout" && /dry-run/.test(event.text)));
+      assert.ok(events.some((event) => event.event === "op_step_done" && event.exit_code === 0));
+      assert.ok(events.some((event) => event.event === "op_finished" && event.succeeded));
+
+      const after = await client.plan(action);
+      assert.ok(after.commands.length === 1, "still pending after a dry run");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a real upgrade streams progress and marks the update done", async () => {
+    const client = createDemoClient();
+    try {
+      const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
+      const plan = await client.plan(action);
+      const expected = plan.commands.map((entry) => entry.display);
+      const { result, events } = await collectEvents(client, action, expected, false);
+
+      assert.equal(result.succeeded, true);
+      assert.equal(result.cancelled, false);
+      assert.equal(result.summary, "1/1 completados");
+      const progress = events.filter((event) => event.event === "op_progress");
+      assert.ok(progress.length >= 5, "several progress frames");
+      const last = progress[progress.length - 1].progress;
+      assert.equal(last.is_finished, true);
+      assert.equal(last.fraction, 1);
+      assert.match(last.cli_bar_line, /100%/);
+
+      // The pending upgrade is gone and the version moved.
+      const rescan = await scanOnce(client);
+      const upgrades = rescan.find((event) => event.event === "upgrades");
+      assert.ok(!upgrades.items.some((row) => row.name === "jq"));
+      const packages = rescan.find((event) => event.event === "packages");
+      const jq = packages.items.find((item) => item.name === "jq");
+      assert.equal(jq.version, "1.8.0");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("cancel stops a running execute without applying it", async () => {
+    const client = createDemoClient();
+    try {
+      const action = { kind: "uninstall", provider: "npm", pkg_kind: "globalPackage", name: "eslint" };
+      const plan = await client.plan(action);
+      const expected = plan.commands.map((entry) => entry.display);
+      const events = [];
+      const handle = client.execute(action, expected, false, (event) => events.push(event));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      handle.cancel();
+      const result = await handle.done;
+
+      assert.equal(result.cancelled, true);
+      assert.equal(result.succeeded, false);
+      assert.ok(events.some((event) => event.event === "op_finished" && event.cancelled));
+      assert.ok(!events.some((event) => event.event === "op_step_done" && event.succeeded));
+
+      // eslint is still installed: a cancelled run does not mutate the catalog.
+      const rescan = await scanOnce(client);
+      const packages = rescan.find((event) => event.event === "packages" && event.provider === "npm");
+      assert.ok(packages.items.some((item) => item.name === "eslint"));
+    } finally {
+      client.close();
+    }
+  });
+
+  test("scan can be cancelled", async () => {
+    const client = createDemoClient();
+    try {
+      const events = [];
+      const handle = client.scan((event) => events.push(event));
+      setTimeout(() => handle.cancel(), 40);
+      await handle.done;
+      const last = events[events.length - 1];
+      assert.equal(last.event, "scan_done");
+      assert.equal(last.cancelled, true);
+    } finally {
+      client.close();
+    }
+  });
+});
+
+describe("launcher", () => {
+  test("--help and --version exit cleanly", () => {
+    const help = runBin(["--help"]);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage: curlbrew \[options\]/);
+    assert.match(help.stdout, /--demo/);
+    assert.match(help.stdout, /--plain/);
+
+    const version = runBin(["--version"]);
+    assert.equal(version.status, 0);
+    assert.match(version.stdout, /^curlbrew \d+\.\d+\.\d+\n$/);
+  });
+
+  test("unknown options exit with code 2", () => {
+    const result = runBin(["--nope"]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /unknown option --nope/);
+  });
+});
+
+describe("plain and json output", () => {
+  test("--demo --json prints a full inventory", () => {
+    const result = runBin(["--demo", "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.demo, true);
+    assert.equal(report.managers.length, 4);
+    assert.equal(report.totals.managers, 4);
+    assert.ok(report.totals.packages > 40);
+    assert.ok(report.totals.updates >= 6);
+    assert.ok(report.totals.curl_tools >= 5);
+    assert.ok(report.updates.some((row) => row.name === "jq"));
+    assert.ok(report.updates.some((row) => row.pinned));
+    assert.ok(report.installers.some((entry) => entry.id === "magpie" && entry.installed));
+    assert.deepEqual(report.errors, []);
+    for (const provider of PROVIDER_IDS) {
+      assert.ok(Array.isArray(report.packages[provider]));
+    }
+  });
+
+  test("--demo --plain prints a readable summary", () => {
+    const result = runBin(["--demo", "--plain"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Curlbrew \d+\.\d+\.\d+ · 4 managers · \d+ packages · \d+ updates/m);
+    assert.match(result.stdout, /demo data: nothing on this machine was read or changed/);
+    assert.match(result.stdout, /Managers/);
+    assert.match(result.stdout, /Homebrew/);
+    assert.match(result.stdout, /→/);
+    assert.match(result.stdout, /Official curl tools/);
+    assert.match(result.stdout, /Magpie/);
+  });
+
+  test("a missing engine binary surfaces an actionable error", async () => {
+    const { createEngineClient } = require(dist("core", "engine.js"));
+    const client = createEngineClient({ binaryPath: path.join(ROOT, "no-such-curlbrew-engine") });
+    try {
+      const events = [];
+      const handle = client.scan((event) => events.push(event));
+      await handle.done;
+      assert.ok(events.some((event) => event.event === "error"));
+      const message = events.find((event) => event.event === "error").message;
+      assert.ok(message.length > 0, "an error message is always reported");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("without a discoverable engine the launcher explains how to build it", () => {
+    if (findEngineBinary(ROOT)) return; // an engine exists on this machine
+    const result = runBin(["--json"], {
+      CURLBREW_ENGINE_BIN: path.join(ROOT, "no-such-engine"),
+      PATH: "/nonexistent",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /curlbrew-engine binary not found/);
+  });
+});
+
+describe("cli self-update check", () => {
+  const { parseLatestCliRelease, checkCliUpdate } = require(dist("core", "self_update.js"));
+
+  test("detects a newer stable vX.Y.Z release and builds canonical GitHub URL", () => {
+    const res = parseLatestCliRelease(JSON.stringify({ tag_name: "v1.10.0", draft: false, prerelease: false }), "1.9.2");
+    assert.equal(res.status, "available");
+    assert.equal(res.release.version, "1.10.0");
+    assert.equal(res.release.notesUrl, "https://github.com/Izzy2024/curl-brew/releases/tag/v1.10.0");
+  });
+
+  test("ignores drafts, prereleases and same/older versions", () => {
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "v2.0.0", draft: true }), "1.0.3").status, "up_to_date");
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "v2.0.0", prerelease: true }), "1.0.3").status, "up_to_date");
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "v1.0.3" }), "1.0.3").status, "up_to_date");
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "v1.0.2" }), "1.0.3").status, "up_to_date");
+  });
+
+  test("rejects malformed tags and invalid JSON", () => {
+    assert.equal(parseLatestCliRelease("{not json", "1.0.3").status, "error");
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "1.2.0" }), "1.0.3").status, "error");
+    assert.equal(parseLatestCliRelease(JSON.stringify({ tag_name: "v1.2.0-beta" }), "1.0.3").status, "error");
+  });
+
+  test("demo self-update resolves cleanly without network", async () => {
+    const res = await checkCliUpdate("1.0.3", { demo: true });
+    assert.equal(res.status, "up_to_date");
+    assert.equal(res.currentVersion, "1.0.3");
+  });
+});

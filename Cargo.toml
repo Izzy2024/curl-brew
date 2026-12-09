@@ -3,11 +3,12 @@ resolver = "3"
 members = [
     "crates/curlbrew-core",
     "crates/curlbrew-providers",
+    "crates/curlbrew-engine",
     "crates/curlbrew-app",
 ]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 

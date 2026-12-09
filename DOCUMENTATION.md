@@ -6,10 +6,16 @@ Everything here is Rust, edition 2024, and every crate compiles with `#![forbid(
 
 ## Architecture
 
-Three crates, one direction of dependencies. The interface never touches a CLI directly; it asks providers, providers ask the runner, and the runner streams events back.
+Four Rust crates plus the TypeScript/Pixel CLI frontend, with one direction of dependencies. Neither the desktop app nor the CLI touches a package-manager binary directly; both go through `curlbrew-providers` and `curlbrew-core`.
 
 ```mermaid
 flowchart LR
+    subgraph cli["cli/ (TypeScript + React 18 + @zenbu-labs/pixel)"]
+        TUI["Pixel TUI · ProgressBarCanvas · plain/json"]
+    end
+    subgraph engine["curlbrew-engine (NDJSON stdio)"]
+        E["EngineServer: re-plan + expected_commands verify"]
+    end
     subgraph app["curlbrew-app (Rune UI)"]
         V["Views: RootView, Overview, ProviderBrowser, InstallerBrowser, LogView, ConfirmDialog, InstallDialog, AppUpdateDialog"]
         M["AppModel: state + operations"]
@@ -26,6 +32,10 @@ flowchart LR
         G["ProgressParser"]
         F["AppUpdateFeed"]
     end
+    TUI -- "NDJSON stdin/stdout" --> E
+    E --> C
+    E --> R
+    E --> G
     V --> M
     M --> C
     C --> P
@@ -57,7 +67,9 @@ The same layers serve the update dialog: `AppUpdateFeed` validates the GitHub re
 | --- | --- |
 | `curlbrew-core` | Domain: `InstalledPackage`, `PackageUpgrade`, `PackageRef`, `PackageName`/`SearchText` validation, `BinaryLocator`, `PlannedCommand`/`CommandRunning`/`CancelToken`, `ProcessCommandRunner` (PTY), `ScriptedRunner` (deterministic test runner), `PackageOrdering` + `VersionText`, `ProgressParser` + `DownloadProgress`, `AppUpdateFeed`, `UpgradeBatch` |
 | `curlbrew-providers` | One `PackageProvider` per manager: `HomebrewProvider` (JSON v2 `brew` output), `NpmProvider`/`PnpmProvider` (registry + global lists), `BunProvider` (`~/.bun/install/global/package.json`), plus `ProviderCatalog` and `CurlCatalog` with `AllowlistedShellRunner` for the official `curl` installers |
+| `curlbrew-engine` | NDJSON stdio server bridging `curlbrew-core` + `curlbrew-providers` to the terminal CLI: streaming scans, server-side re-planning + `expected_commands` verification, live `ProgressParser` frames, `CancelToken` cancellation, and `--dry-run` simulation |
 | `curlbrew-app` | Rune interface: `RootView` sidebar plus `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, driven by `AppModel` |
+| `cli/` | TypeScript + React 18 + `@zenbu-labs/pixel` interactive terminal CLI (`bin/curlbrew.cjs`, `src/main.tsx`, `src/plain.ts`, `src/core/*`, `src/ui/*`) with compact dot-matrix progress bar, copyable error boxes, live log, and separated dependency (`r`) vs CLI version (`v`) checks |
 
 `Sources/` and `Tests/CellarCoreTests|CellarProvidersTests` keep the Swift sources the Rust code was ported 1:1 from; `docs/migration/baseline.md` records the exact starting line (Swift LOC counts, 49-test suite, 0.3.2 bundle).
 
@@ -84,6 +96,7 @@ Each layer assumes the previous one can fail:
 6. **Safe progress capture.** The PTY (`nix::pty::openpty`) keeps Homebrew progress bars live without `unsafe`; if allocation fails the runner degrades to a plain pipe. Terminal escape sequences are stripped and spinner-only frames dropped before parsing.
 7. **Update validation.** `AppUpdateFeed` accepts only: payloads ≤ 1 MB, valid JSON objects, non-draft/non-prerelease releases, tags of the form `v` + exactly three ASCII-numeric components, an asset named `Curlbrew-{version}.zip`, and a download URL that must be exactly `https://github.com/Izzy2024/curl-brew/releases/download/v{version}/Curlbrew-{version}.zip` — no userinfo, query or fragment. The release **must** publish an `sha256:` digest; a release without one, or with a malformed one, is refused rather than installed unverified. The bundle then has to carry identifier `app.curlbrew.macos`, executable `Curlbrew` and the advertised version. The zip is expanded by `unpack_zip` (the `zip` crate), which rejects more than 10.000 entries and a declared uncompressed size over 200 MB **before writing anything**, refuses entries whose path escapes the destination, refuses absolute or escaping symlink entries, and caps the bytes it writes during decompression — so an archive bomb is stopped at the limit instead of after filling the disk. `codesign --verify` runs afterwards, but the bundle is ad-hoc signed, so that check only proves internal consistency; the guarantee that the bytes are the published ones comes from the mandatory digest.
 8. **No `unsafe`.** Workspace-wide `#![forbid(unsafe_code)]` — a lint error, not a convention.
+9. **Server-side re-planning in `curlbrew-engine`.** The terminal CLI never submits arbitrary `argv` or shell strings for execution. It requests a `plan` for a semantic action, displays the exact verbatim command to the user for double-press confirmation, and on confirm sends the semantic action plus `expected_commands`. `curlbrew-engine` re-plans via the provider or `CurlCatalog`, verifies every `display()` matches verbatim, and rejects any mismatch before spawning.
 
 ## Testing
 
@@ -93,12 +106,14 @@ Each layer assumes the previous one can fail:
 - **`proptest` properties.** `PackageName::is_valid` never accepts dangerous shapes; `VersionText::compare` is reflexive, antisymmetric and numeric (`1.10.0 > 1.9.2`); `PlannedCommand::display` never leaves an argument with spaces, quotes or empty unquoted.
 - **Deterministic runner.** `ScriptedRunner` replays canned `Script`s keyed by argv, so provider logic is testable without any CLI installed.
 - **Headless UI.** The Rune screens are exercised without opening a window: a headless `Runtime` renders the views, `make snap` regenerates PNG captures, tree dumps assert view structure, and `accessibility_json()` asserts what assistive technology would read — including the confirmation dialog.
+- **Engine & CLI tests.** `crates/curlbrew-engine/tests/engine_tests.rs` holds 14 deterministic tests covering streaming scans, every plan variant, `expected_commands` mismatch refusal, invalid package names, `--dry-run`, progress streaming, `CancelToken`, and `AllowlistedShellRunner`. `cli/test/core.test.js` holds 28 `node:test` tests covering version comparison, package ordering, demo backend streaming/cancellation, launcher flags, `--plain`/`--json` output, and strict GitHub CLI release parsing.
 
 ## Packaging (macOS arm64)
 
 - `make app` builds the release binary and hands it to `Scripts/package-app.sh`, which assembles `Curlbrew.app` (`CFBundleIdentifier: app.curlbrew.macos`, `CFBundleExecutable: Curlbrew`), sets the version from the latest git tag or `CURLBREW_VERSION` — always the tag on CI — and signs ad-hoc. There is no Intel slice and no notarization (no Apple developer account; users clear quarantine once, see [README.md](README.md)).
 - The bundle is built outside the checkout (`/tmp/curlbrew-build`): `Documents` is a file-provider volume on macOS and stamps Finder metadata that `codesign` rejects.
 - `make dmg` (optional, needs `brew install create-dmg`) produces the disk image used by the Releases page.
+- `./Scripts/install-cli.sh` builds `curlbrew-engine` (release) and `cli/`, stages both into `~/.curlbrew-cli`, and symlinks `~/.local/bin/curlbrew` without `sudo` (`--uninstall` removes it cleanly).
 - `.github/workflows/release.yml` runs the test suite, then `make app` with `CURLBREW_VERSION` equal to the pushed `vX.Y.Z` tag, on an arm64 runner.
 
 ### The Rune pin

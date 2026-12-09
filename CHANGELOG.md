@@ -2,6 +2,21 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- **Versión CLI interactiva (`curlbrew`) con píxeles reales en terminal.** Construida en TypeScript + React 18 sobre `@zenbu-labs/pixel` (protocolo gráfico de Kitty en Ghostty, kitty, WezTerm, iTerm2 y Rex, con fallback automático a celdas en terminales sin gráficos).
+- **Motor Rust `crates/curlbrew-engine` (`#![forbid(unsafe_code)]`).** Expone `curlbrew-core` y `curlbrew-providers` por NDJSON sobre stdin/stdout manteniendo intactas todas las garantías de seguridad: sin shell, sandbox privado `0700`, `AllowlistedShellRunner`, `CancelToken`, `ProgressParser` y re-planificación verificada en el servidor (`expected_commands`) antes de ejecutar cualquier acción.
+- **Barra dot-matrix compacta de progreso de instalación.** Muestra en vivo el avance por pasos y descargas (`0–100%`), onda indeterminada mientras conecta, partículas al completar cada paso y resumen visual de pendientes frente a paquetes al día.
+- **Paridad funcional con la app de escritorio:**
+  - Caja de error copiable (`e copiar error`) con extracción automática de comandos sugeridos entre backticks (como `brew trust --cask …`).
+  - Panel de registro en vivo (`l`) que reescribe líneas de progreso en su sitio e incluye copiar log (`L`), limpiar (`C`) y detener (`x`).
+  - Botones claramente separados: **`r`** en la cabecera principal para volver a buscar actualizaciones de dependencias y **`v`** en el pie de la barra lateral para comprobar nuevas versiones del propio `Curlbrew CLI` contra GitHub Releases.
+  - Letra más grande y zoom en vivo (`+`, `-`, `0`), búsqueda inline (`/`), filtros (`f`, `s`, `t`), instalación remota (`i`) y confirmación obligatoria con comando verbatim (`u`, `U`, `⌫`/`d`, `c` copiar).
+- **Modos no interactivos y de prueba:** `curlbrew --demo`, `curlbrew --dry-run`, `curlbrew --plain` y `curlbrew --json`.
+- **Instalador local `Scripts/install-cli.sh`:** compila `curlbrew-engine` (release) y el paquete `cli/`, los instala en `~/.curlbrew-cli` y enlaza `~/.local/bin/curlbrew` sin `sudo` (con soporte para `--uninstall`).
+- **Suites de pruebas:** 14 tests de integración en `crates/curlbrew-engine/tests/engine_tests.rs` y 28 tests unitarios/humo en `cli/test/core.test.js`.
+
 ## [1.0.3] - 2026-12-03
 
 ### Fixed

@@ -6,6 +6,7 @@ Thanks for wanting to help. This page is the practical path from clone to merged
 
 - macOS on **Apple Silicon** (the app is arm64-only, and the tests spawn real `/bin` tools).
 - A Rust toolchain (`rustup`; the project builds with rustc 1.100, edition 2024).
+- For the CLI (`cli/`): Node.js 20.11+ (`brew install node`).
 - Optional: `create-dmg` (`brew install create-dmg`) if you want to build the disk image.
 
 ## Conventions
@@ -22,10 +23,12 @@ These are enforced or verified, not aspirational:
 ## Run the whole suite
 
 ```bash
-make test     # cargo test --workspace
+make test     # cargo test --workspace (includes curlbrew-engine)
 make clippy   # clippy with -D warnings
+make engine   # release build of curlbrew-engine
 make snap     # regenerate/verify headless UI captures
 make app      # full Curlbrew.app bundle, signed ad-hoc
+cd cli && npm run typecheck && npm run build && npm test
 ```
 
 Open a PR only when all of them pass on your machine.

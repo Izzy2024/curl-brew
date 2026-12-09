@@ -1,4 +1,4 @@
-.PHONY: build release test clippy snap app dmg clean
+.PHONY: build release test clippy snap app dmg clean engine
 
 export MACOSX_DEPLOYMENT_TARGET ?= 14.0
 # Documents is a file provider on this Mac and stamps FinderInfo onto build
@@ -14,6 +14,10 @@ build:
 
 release:
 	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo build --release -p curlbrew-app --manifest-path Cargo.toml
+
+# Motor NDJSON que consume la CLI en TypeScript (`cli/`).
+engine:
+	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo build --release -p curlbrew-engine --manifest-path Cargo.toml
 
 test:
 	CARGO_TARGET_DIR="$(BUILD_PATH)" cargo test --workspace

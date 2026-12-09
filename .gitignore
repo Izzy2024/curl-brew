@@ -3,6 +3,7 @@ target/
 .swiftpm/
 Curlbrew.app/
 dist/
+node_modules/
 DerivedData/
 .DS_Store
 
