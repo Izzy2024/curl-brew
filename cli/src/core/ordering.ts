@@ -42,11 +42,34 @@ function matches(pkg: InstalledPackage, lowerQuery: string): boolean {
   return pkg.summary.length > 0 && pkg.summary.toLowerCase().includes(lowerQuery);
 }
 
+/**
+ * Finds the pending upgrade matching an installed package.
+ * Homebrew lists formulas by short name (`opencode-v2`) while `brew outdated`
+ * reports tap-qualified names (`anomalyco/tap/opencode-v2`), so we match both.
+ */
+export function findUpgradeFor(
+  pkg: Pick<InstalledPackage, "id" | "name" | "provider" | "kind">,
+  upgradesById: Readonly<Record<string, PackageUpgrade>>
+): PackageUpgrade | undefined {
+  if (Object.prototype.hasOwnProperty.call(upgradesById, pkg.id)) {
+    return upgradesById[pkg.id];
+  }
+  if (pkg.provider === "homebrew") {
+    const suffix = `/${pkg.name}`;
+    for (const upgrade of Object.values(upgradesById)) {
+      if (upgrade.provider === pkg.provider && upgrade.kind === pkg.kind && upgrade.name.endsWith(suffix)) {
+        return upgrade;
+      }
+    }
+  }
+  return undefined;
+}
+
 function hasUpgrade(
   pkg: InstalledPackage,
   upgradesById: Readonly<Record<string, PackageUpgrade>>
 ): boolean {
-  return Object.prototype.hasOwnProperty.call(upgradesById, pkg.id);
+  return findUpgradeFor(pkg, upgradesById) !== undefined;
 }
 
 /** Sorts a copy of the list with the requested strategy. */

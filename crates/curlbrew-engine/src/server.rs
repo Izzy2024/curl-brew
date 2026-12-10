@@ -568,12 +568,38 @@ impl EngineServer {
         name: &str,
     ) -> Result<InstalledPackage, String> {
         let key = package_identity(provider, kind, name);
-        self.lock_state()
-            .installed
-            .iter()
-            .find(|package| package.id == key)
-            .cloned()
-            .ok_or_else(|| format!("{name} no está en el inventario; vuelve a escanear"))
+        let state = self.lock_state();
+        if let Some(package) = state.installed.iter().find(|package| package.id == key) {
+            return Ok(package.clone());
+        }
+        // `brew outdated --json=v2` reports tap-qualified names (`owner/tap/pkg`) whereas
+        // `brew list --versions` reports the short name (`pkg`). Accept known pending upgrades
+        // and tap-qualified aliases of an installed Homebrew package.
+        if let Some(upgrade) = state.upgrades.iter().find(|upgrade| upgrade.id == key) {
+            return Ok(InstalledPackage::new(
+                upgrade.name.clone(),
+                upgrade.installed_version.clone(),
+                upgrade.provider.clone(),
+                upgrade.kind,
+            ));
+        }
+        if provider.as_str() == ProviderId::HOMEBREW
+            && let Some((_, short)) = name.rsplit_once('/')
+        {
+            let short_key = package_identity(provider, kind, short);
+            if let Some(installed) = state.installed.iter().find(|package| package.id == short_key)
+            {
+                return Ok(InstalledPackage::new(
+                    name.to_owned(),
+                    installed.version.clone(),
+                    installed.provider.clone(),
+                    installed.kind,
+                )
+                .with_summary(installed.summary.clone())
+                .with_location(installed.location.clone()));
+            }
+        }
+        Err(format!("{name} no está en el inventario; vuelve a escanear"))
     }
 
     fn installer_or_error(&self, installer_id: &str) -> Result<CurlInstaller, String> {

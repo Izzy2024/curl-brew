@@ -632,4 +632,24 @@ describe("cli self-update check", () => {
     assert.equal(res.status, "up_to_date");
     assert.equal(res.currentVersion, "1.0.3");
   });
+
+  test("findUpgradeFor matches tap-qualified Homebrew upgrades against short installed names", () => {
+    const { findUpgradeFor } = require(dist("core", "ordering.js"));
+    const installed = pkg("homebrew", "formula", "opencode-v2", "2.5.0", "OpenCode");
+    const upgrades = {
+      "homebrew\tformula\tanomalyco/tap/opencode-v2": {
+        id: "homebrew\tformula\tanomalyco/tap/opencode-v2",
+        name: "anomalyco/tap/opencode-v2",
+        provider: "homebrew",
+        kind: "formula",
+        installed_version: "2.5.0",
+        available_version: "2.5.1",
+        pinned: false,
+      },
+    };
+    const found = findUpgradeFor(installed, upgrades);
+    assert.ok(found);
+    assert.equal(found.name, "anomalyco/tap/opencode-v2");
+    assert.equal(found.available_version, "2.5.1");
+  });
 });

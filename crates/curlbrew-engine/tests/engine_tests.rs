@@ -1160,3 +1160,68 @@ fn invalid_package_names_are_rejected_before_planning() {
     assert!(!PackageName::is_valid("-rf"));
     assert!(PackageName::is_valid("jq"));
 }
+
+#[test]
+fn tap_qualified_homebrew_upgrade_resolves_against_short_installed_name() {
+    let runner = Arc::new(ScriptedRunner::new());
+    runner.set(
+        &["/opt/homebrew/bin/brew", "--version"],
+        Script::ok("Homebrew 4.4.0\n"),
+    );
+    runner.set(
+        &["/opt/homebrew/bin/brew", "list", "--formula", "--versions"],
+        Script::ok("opencode-v2 2.5.0\n"),
+    );
+    runner.set(
+        &["/opt/homebrew/bin/brew", "list", "--cask", "--versions"],
+        Script::ok(""),
+    );
+    runner.set(
+        &["/opt/homebrew/bin/brew", "outdated", "--json=v2"],
+        Script::ok(
+            r#"{"formulae":[{"name":"anomalyco/tap/opencode-v2","installed_versions":["2.5.0"],"current_version":"2.5.1","pinned":false}],"casks":[]}"#,
+        ),
+    );
+    runner.set(
+        &[
+            "/opt/homebrew/bin/brew",
+            "upgrade",
+            "--formula",
+            "--",
+            "anomalyco/tap/opencode-v2",
+        ],
+        Script::ok("==> Upgrading anomalyco/tap/opencode-v2\n"),
+    );
+
+    let mut paths = HashMap::new();
+    paths.insert("brew".to_owned(), "/opt/homebrew/bin/brew".to_owned());
+    let locator = StaticLocator::new(paths);
+    let shared = SharedRunner(Arc::clone(&runner));
+    let providers: Vec<Box<dyn PackageProvider>> =
+        vec![Box::new(HomebrewProvider::new(locator, shared.clone()))];
+    let provider_runner: Arc<dyn CommandRunning> = Arc::new(shared.clone());
+    let shell_runner: Arc<dyn CommandRunning> =
+        Arc::new(AllowlistedShellRunner::new(CurlCatalog::commands(), shared));
+    let harness = Harness::new(providers, provider_runner, shell_runner);
+
+    harness.scan();
+
+    let display = "/opt/homebrew/bin/brew upgrade --formula -- anomalyco/tap/opencode-v2";
+    let events = harness.plan(
+        200,
+        upgrade_action("homebrew", PackageKind::Formula, "anomalyco/tap/opencode-v2"),
+    );
+    assert_eq!(tags(&events), vec!["plan"]);
+    let (_, _, commands) = plan_body(&events);
+    assert_eq!(commands[0].display, display);
+
+    let events = harness.execute(
+        201,
+        upgrade_action("homebrew", PackageKind::Formula, "anomalyco/tap/opencode-v2"),
+        vec![display.to_owned()],
+        false,
+    );
+    let (succeeded, cancelled, _) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+}

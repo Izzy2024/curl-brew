@@ -22,7 +22,7 @@ import {
     type SortMode,
 } from "../core/types";
 import { PROVIDER_IDS, SECTION, SECTIONS } from "../core/categories";
-import { arrangePackages } from "../core/ordering";
+import { arrangePackages, findUpgradeFor } from "../core/ordering";
 import { truncate } from "../core/format";
 import { checkCliUpdate, type CliReleaseInfo } from "../core/self_update";
 
@@ -297,6 +297,7 @@ export class Store {
             scanStep: 0.05,
             details: {},
             row: 0,
+            lastError: null,
             note: null,
             installModal: null,
         });
@@ -591,6 +592,7 @@ export class Store {
     }
 
     private async planAction(action: ActionSpec, key: string) {
+        this.set({ lastError: null });
         try {
             const plan = await this.backend.plan(action);
             if (plan.commands.length === 0) {
@@ -624,18 +626,19 @@ export class Store {
         if (!item) return;
         if (item.kind === "installer") return this.installInstaller(item.installer);
         const pkg = item.kind === "package" ? item.pkg : pkgFromUpgrade(item.upgrade);
-        const upgrade = this.state.scan.upgrades[pkg.id];
+        const upgrade = findUpgradeFor(pkg, this.state.scan.upgrades);
         if (upgrade?.pinned) {
             this.set({ note: `${pkg.name} está fijado (pinned); actualízalo manualmente.` });
             return;
         }
+        const targetName = upgrade?.name ?? pkg.name;
         const key = `u:${pkg.id}`;
         const armed = this.armed(key);
         if (armed) {
-            void this.run(armed.action, armed.plan, `Actualizando ${pkg.name}`);
+            void this.run(armed.action, armed.plan, `Actualizando ${targetName}`);
             return;
         }
-        void this.planAction({ kind: "upgrade", provider: pkg.provider, pkg_kind: pkg.kind, name: pkg.name }, key);
+        void this.planAction({ kind: "upgrade", provider: pkg.provider, pkg_kind: pkg.kind, name: targetName }, key);
     }
 
     upgradeAll() {

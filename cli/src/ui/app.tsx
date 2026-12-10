@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useSyncExternalStore, type ReactN
 import { hostname } from "node:os";
 import { PROVIDER_IDS, SECTION, SECTIONS } from "../core/categories";
 import { kindLabel, plural, tilde } from "../core/format";
+import { findUpgradeFor } from "../core/ordering";
 import type { InstalledPackage, PackageDetails, PackageUpgrade, ProviderId, SectionId, SortMode, KindFilter } from "../core/types";
 import { BAR_ROWS, HEADROOM_ROWS, ProgressBarCanvas, type ProgressBarModel } from "./bar";
 import { Store, extractSuggestedCommands, type RowItem, type StoreState } from "./store";
@@ -866,7 +867,7 @@ function RowLine({ item, index, ctx }: { item: RowItem; index: number; ctx: Ctx 
     }
 
     const { pkg } = item;
-    const upgrade = state.scan.upgrades[pkg.id];
+    const upgrade = findUpgradeFor(pkg, state.scan.upgrades);
     return (
         <Box
             style={{ alignItems: "center", gap: ch(fs, 1), height: fs * 1.85, flexShrink: 0, pointerShape: "pointer" }}
@@ -1003,7 +1004,7 @@ function ItemDetails({ item, index, ctx }: { item: RowItem; index: number; ctx: 
                   summary: "",
                   location: null,
               };
-    const upgrade: PackageUpgrade | undefined = item.kind === "upgrade" ? item.upgrade : state.scan.upgrades[pkg.id];
+    const upgrade: PackageUpgrade | undefined = item.kind === "upgrade" ? item.upgrade : findUpgradeFor(pkg, state.scan.upgrades);
     const detail = detailOf(state, pkg.id);
     const detailError = detail && detail !== "pending" && "error" in detail ? detail.error : null;
     const loaded = detail && detail !== "pending" && !("error" in detail) ? detail : null;
