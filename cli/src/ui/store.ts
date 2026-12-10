@@ -49,6 +49,8 @@ export type CliUpdateState =
 export const MAX_ROWS = 150;
 /** How long a double-press confirmation stays armed. */
 const CONFIRM_MS = 7000;
+/** Batch confirmations list multiple commands, so give plenty of time to review. */
+const BATCH_CONFIRM_MS = 20000;
 /** Log drawer keeps at most this many lines. */
 const MAX_LOGS = 500;
 /** Font zoom bounds relative to terminal basePx. */
@@ -577,10 +579,11 @@ export class Store {
     private arm(confirm: Confirm) {
         this.clearConfirm();
         this.set({ confirm });
+        const ttl = confirm.key.startsWith("U:") ? BATCH_CONFIRM_MS : CONFIRM_MS;
         this.confirmTimer = setTimeout(() => {
             this.confirmTimer = undefined;
             if (this.state.confirm) this.set({ confirm: null });
-        }, CONFIRM_MS);
+        }, ttl);
     }
 
     clearConfirm() {
@@ -641,9 +644,17 @@ export class Store {
         void this.planAction({ kind: "upgrade", provider: pkg.provider, pkg_kind: pkg.kind, name: targetName }, key);
     }
 
-    upgradeAll() {
+    /** Executes whatever confirmation is currently armed (used by Enter / confirm button). */
+    confirmArmed() {
+        const confirm = this.state.confirm;
+        if (!confirm || this.state.running) return;
+        this.clearConfirm();
+        void this.run(confirm.action, confirm.plan, confirm.plan.title || "Ejecutando");
+    }
+
+    upgradeAll(forceGlobal = false) {
         if (this.state.running || this.state.scan.phase !== "done") return;
-        const provider = isProvider(this.state.selected) ? this.state.selected : null;
+        const provider = !forceGlobal && isProvider(this.state.selected) ? this.state.selected : null;
         const total = provider ? providerUpdates(this.state.scan, provider) : Object.keys(this.state.scan.upgrades).length;
         if (total === 0) {
             this.set({ note: provider ? `Sin actualizaciones pendientes en ${SECTION[provider].name}.` : "Todo está al día." });
@@ -652,7 +663,7 @@ export class Store {
         const key = `U:${provider ?? "all"}`;
         const armed = this.armed(key);
         if (armed) {
-            void this.run(armed.action, armed.plan, provider ? `Actualizando ${SECTION[provider].name}` : "Actualizando todo");
+            void this.run(armed.action, armed.plan, provider ? `Actualizando ${SECTION[provider].name}` : `Actualizando todo (${total})`);
             return;
         }
         void this.planAction({ kind: "upgrade_all", provider }, key);

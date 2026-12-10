@@ -508,26 +508,23 @@ function QuickActions({ state, store, fs }: Ctx) {
                 </T>
                 <T fs={fs} color={MUTED}>{` ${plural(total, "pendiente", "pendientes")}`}</T>
             </Box>
-            {armed && state.confirm ? (
-                <Box style={{ flexDirection: "column", gap: fs * 0.25 }}>
-                    <T fs={fs} color={RED} bold onClick={() => store.upgradeAll()}>
-                        pulsa U de nuevo para actualizar
-                    </T>
-                    <T fs={fs} color={RED} style={{ ellipsis: true, flexShrink: 1 }}>
-                        {state.confirm.plan.commands[0].display}
-                    </T>
-                    {state.confirm.plan.commands.length > 1 ? (
-                        <T fs={fs} color={FAINT}>{`+ ${state.confirm.plan.commands.length - 1} más`}</T>
-                    ) : null}
-                </Box>
+            {armed ? (
+                <Hint
+                    fs={fs}
+                    k="Enter"
+                    label="confirmar lote"
+                    keyColor={RED}
+                    color={RED}
+                    onClick={() => store.confirmArmed()}
+                />
             ) : (
                 <Hint
                     fs={fs}
-                    k="U"
+                    k="a"
                     label="actualizar todo"
                     keyColor={busy ? FAINT : AMBER}
                     color={busy ? FAINT : FG}
-                    onClick={busy ? undefined : () => store.upgradeAll()}
+                    onClick={busy ? undefined : () => store.upgradeAll(true)}
                 />
             )}
         </Box>
@@ -652,8 +649,12 @@ function MainHeader(ctx: Ctx) {
     const section = SECTION[state.selected];
     const status = statusWord(state, state.selected);
     const isManager = PROVIDER_IDS.includes(state.selected as ProviderId);
-    const armed = state.confirm !== null && state.confirm.key.startsWith("U:");
     const scanning = state.scan.phase === "scanning";
+    const scopeUpdates = isManager
+        ? Object.values(state.scan.upgrades).filter((u) => u.provider === state.selected).length
+        : Object.keys(state.scan.upgrades).length;
+    const showUpgradeAll = state.scan.phase === "done" && scopeUpdates > 0 && state.selected !== "installers";
+    const armedBatch = state.confirm !== null && state.confirm.key.startsWith("U:");
     return (
         <Box style={{ flexDirection: "column", gap: fs * 0.3, flexShrink: 0 }}>
             <Box style={{ justifyContent: "space-between", alignItems: "center", gap: fs * 2 }}>
@@ -666,10 +667,15 @@ function MainHeader(ctx: Ctx) {
                     </T>
                 </Box>
                 <Box style={{ flexShrink: 0, alignItems: "center", gap: fs * 1.4 }}>
-                    {armed && state.confirm ? (
-                        <T fs={fs} color={RED} bold onClick={() => store.upgradeAll()}>
-                            U de nuevo para ejecutar
-                        </T>
+                    {showUpgradeAll && !armedBatch ? (
+                        <Hint
+                            fs={fs}
+                            k="a"
+                            label={`actualizar todo (${scopeUpdates})`}
+                            keyColor={state.running ? FAINT : GREEN}
+                            color={state.running ? FAINT : GREEN}
+                            onClick={state.running ? undefined : () => store.upgradeAll()}
+                        />
                     ) : null}
                     {scanning ? (
                         <Hint fs={fs} k="x" label="detener escaneo" keyColor={RED} color={MUTED} onClick={() => store.cancelRunning()} />
@@ -699,6 +705,51 @@ function MainHeader(ctx: Ctx) {
                     {isManager ? <Hint fs={fs} k="i" label="instalar" keyColor={GREEN} onClick={() => store.openInstall()} /> : null}
                 </Box>
             </Box>
+        </Box>
+    );
+}
+
+/** Full-width confirmation panel when "Actualizar todo" is armed, showing every planned command. */
+function BatchConfirmBox({ state, store, fs }: Ctx) {
+    const confirm = state.confirm;
+    if (!confirm || !confirm.key.startsWith("U:")) return null;
+    const cmds = confirm.plan.commands;
+    const shown = cmds.slice(0, 6);
+    return (
+        <Box
+            style={{
+                flexDirection: "column",
+                gap: fs * 0.25,
+                margin: { top: fs * 0.25 },
+                padding: { top: fs * 0.45, bottom: fs * 0.45, left: fs * 0.8, right: fs * 0.8 },
+                background: [36, 18, 16, 230],
+                cornerRadius: 4,
+                flexShrink: 0,
+            }}
+        >
+            <Box style={{ justifyContent: "space-between", alignItems: "center", gap: fs }}>
+                <T fs={fs} color={RED} bold onClick={() => store.confirmArmed()}>
+                    {`Confirmar: ${confirm.plan.title} (${cmds.length} ${plural(cmds.length, "comando", "comandos")})`}
+                </T>
+                <Box style={{ gap: fs * 1.3, flexShrink: 0 }}>
+                    <Hint fs={fs} k="Enter / a" label="confirmar y actualizar todo" keyColor={GREEN} color={FG} onClick={() => store.confirmArmed()} />
+                    <Hint fs={fs} k="c" label="copiar" keyColor={AMBER} color={MUTED} onClick={() => void store.copyCommand()} />
+                    <Hint fs={fs} k="esc" label="cancelar" keyColor={MUTED} color={FAINT} onClick={() => store.clearConfirm()} />
+                </Box>
+            </Box>
+            {shown.map((cmd, idx) => (
+                <T key={idx} fs={fs} color={FG} style={{ ellipsis: true, flexShrink: 1 }}>
+                    {`${idx + 1}. ${cmd.display}`}
+                </T>
+            ))}
+            {cmds.length > shown.length ? (
+                <T fs={fs} color={FAINT}>{`… y ${cmds.length - shown.length} comandos más`}</T>
+            ) : null}
+            {confirm.plan.warning ? (
+                <T fs={fs} color={AMBER} style={{ wrap: true, flexShrink: 1 }}>
+                    {confirm.plan.warning}
+                </T>
+            ) : null}
         </Box>
     );
 }
@@ -1158,6 +1209,7 @@ function MainPane(ctx: Ctx) {
     return (
         <Box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0, gap: fs * 0.2 }}>
             <MainHeader {...ctx} />
+            <BatchConfirmBox {...ctx} />
             <ErrorBox {...ctx} />
             {state.filterMode || state.filter.length > 0 ? <FilterBar {...ctx} /> : null}
             {state.installModal ? (
@@ -1202,9 +1254,9 @@ function BottomLine({ state, fs }: Ctx) {
     } else if (state.installModal) {
         keys = [["enter", "buscar / instalar"], ["↑↓", "elegir"], ["esc", "cerrar"]];
     } else if (state.pane === "sidebar") {
-        keys = [["↑↓", "gestor"], ["→", "lista"], ["r", "updates deps"], ["v", "versión CLI"], ["U", "actualizar todo"], ["l", "registro"], ["q", "salir"]];
+        keys = [["↑↓", "gestor"], ["→", "lista"], ["a", "actualizar todo"], ["r", "updates deps"], ["v", "versión CLI"], ["l", "registro"], ["q", "salir"]];
     } else {
-        keys = [["↑↓", "mover"], ["/", "buscar"], ["r", "updates deps"], ["u", "actualizar"], ["⌫", "quitar"], ["c", "copiar"], ["i", "instalar"], ["v", "versión CLI"], ["q", "salir"]];
+        keys = [["↑↓", "mover"], ["/", "buscar"], ["a", "actualizar todo"], ["u", "actualizar uno"], ["⌫", "quitar"], ["c", "copiar"], ["i", "instalar"], ["q", "salir"]];
     }
     return (
         <Box style={{ justifyContent: "space-between", gap: fs * 1.5, flexShrink: 0 }}>

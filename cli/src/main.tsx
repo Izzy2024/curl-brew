@@ -16,8 +16,7 @@ const quit = () => {
 };
 
 /** Keys while the manager list on the left has focus. */
-function sidebarKey(key: string, shift: boolean): boolean {
-    if (key === "U" || (key === "u" && shift)) return store.upgradeAll(), true;
+function sidebarKey(key: string): boolean {
     switch (key) {
         case "up":
         case "k":
@@ -42,9 +41,7 @@ function sidebarKey(key: string, shift: boolean): boolean {
 }
 
 /** Keys while the list on the right has focus. */
-function listKey(key: string, shift: boolean): boolean {
-    if (key === "U" || (key === "u" && shift)) return store.upgradeAll(), true;
-    if (key === "C" || (key === "c" && shift)) return store.clearLogs(), true;
+function listKey(key: string): boolean {
     switch (key) {
         case "up":
         case "k":
@@ -143,18 +140,27 @@ const root = createRoot({
         const state = store.get();
         if (state.filterMode) return filterKey(key, text);
         if (state.installModal) return installKey(key, text);
+        const isUpperU = key === "U" || text === "U" || (key === "u" && mods.shift);
+        // When batch "Actualizar todo" is armed, Enter / U / a / u confirm the batch
+        // (so releasing Shift or pressing Enter never falls back to a single package).
+        if (state.confirm && state.confirm.key.startsWith("U:")) {
+            if (key === "escape") return store.clearConfirm(), true;
+            if (key === "enter" || isUpperU || key === "a" || key === "u") return store.confirmArmed(), true;
+            if (key === "c" && !mods.shift) return void store.copyCommand(), true;
+        }
         if (key === "q") return quit(), true;
         if (key === "r") return store.rescan(), true;
         if (key === "v") return void store.checkCliVersion(), true;
-        if (key === "L" || (key === "l" && mods.shift)) return store.copyLog(), true;
+        if (isUpperU || key === "a") return store.upgradeAll(), true;
+        if (key === "L" || text === "L" || (key === "l" && mods.shift)) return store.copyLog(), true;
         if (key === "l") return store.toggleLog(), true;
-        if (key === "C" || (key === "c" && mods.shift)) return store.clearLogs(), true;
+        if (key === "C" || text === "C" || (key === "c" && mods.shift)) return store.clearLogs(), true;
         if (key === "e") return store.copyError(), true;
         if (key === "x") return store.cancelRunning(), true;
         if (key === "+" || key === "=") return store.adjustZoom(0.08), true;
         if (key === "-" || key === "_") return store.adjustZoom(-0.08), true;
         if (key === "0") return store.resetZoom(), true;
-        const handled = state.pane === "sidebar" ? sidebarKey(key, mods.shift) : listKey(key, mods.shift);
+        const handled = state.pane === "sidebar" ? sidebarKey(key) : listKey(key);
         return handled || undefined;
     },
     onResize() {
