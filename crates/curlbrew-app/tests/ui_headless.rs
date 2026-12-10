@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "../src/assets.rs"]
+mod assets;
 #[path = "../src/demo/mod.rs"]
 mod demo;
 // `AppState::setup` solo lo usa `main` (el arranque real); aquí se inyecta el estado ya poblado.
@@ -436,6 +438,23 @@ fn the_entrance_keeps_asking_for_frames_while_it_runs() {
     assert!(json.contains("Curlbrew"), "el nombre está en el árbol desde el principio");
     rt.frame(0.9);
     assert!(rt.find("title-wordmark").is_some(), "y sigue ahí al terminar");
+}
+
+#[test]
+fn background_image_can_be_toggled_from_the_toolbar() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    assert!(rt.state.show_background, "el fondo arranca activado");
+    assert!(rt.find("app-background").is_some(), "la capa de fondo existe");
+    assert!(rt.find("sidebar-logo").is_some(), "el logo se pinta en la barra lateral");
+
+    click(&mut rt, "toolbar-background");
+    assert!(!rt.state.show_background, "el botón oculta el fondo");
+    assert!(rt.find("app-background").is_none(), "la capa de fondo desaparece al ocultarla");
+
+    click(&mut rt, "toolbar-background");
+    assert!(rt.state.show_background, "volver a pulsarlo la muestra otra vez");
+    assert!(rt.find("app-background").is_some());
 }
 
 /// Diagnóstico: vuelca el árbol con la geometría resuelta para revisarlo a ojo.

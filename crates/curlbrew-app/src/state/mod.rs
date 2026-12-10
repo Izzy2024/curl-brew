@@ -103,6 +103,8 @@ pub struct AppState {
     pub error_message: Option<String>,
     // --- apariencia forzada por una escena ---
     pub force_dark: Option<bool>,
+    /// `true` cuando la ilustración de fondo está visible detrás de la interfaz.
+    pub show_background: bool,
     // --- trabajo en segundo plano ---
     generation: u64,
     detail_generation: u64,
@@ -172,6 +174,7 @@ impl AppState {
             notice: None,
             error_message: None,
             force_dark: None,
+            show_background: true,
             generation: 0,
             detail_generation: 0,
             install_generation: 0,
@@ -201,6 +204,7 @@ impl AppState {
     pub fn production() -> Self {
         let mut state = Self::production_backends();
         state.autoload = true;
+        state.show_background = load_show_background(&state.home);
         state
     }
 
@@ -227,6 +231,43 @@ impl AppState {
         }
         self.start_reload();
         self.check_for_app_update(false);
+    }
+}
+
+/// Preferencias mínimas de apariencia guardadas en `~/.config/curlbrew/preferences.json`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Preferences {
+    show_background: bool,
+}
+
+fn preferences_path(home: &str) -> Option<std::path::PathBuf> {
+    (!home.is_empty()).then(|| {
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("curlbrew")
+            .join("preferences.json")
+    })
+}
+
+fn load_show_background(home: &str) -> bool {
+    let Some(path) = preferences_path(home) else {
+        return true;
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Preferences>(&raw).ok())
+        .is_none_or(|prefs| prefs.show_background)
+}
+
+pub(super) fn save_show_background(home: &str, show_background: bool) {
+    let Some(path) = preferences_path(home) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&Preferences { show_background }) {
+        let _ = std::fs::write(path, json);
     }
 }
 

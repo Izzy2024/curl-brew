@@ -136,6 +136,20 @@ impl AppState {
         self.error_message = None;
     }
 
+    /// Alterna la imagen de fondo decorativa y guarda la preferencia en producción.
+    pub fn toggle_background(&mut self) {
+        self.show_background = !self.show_background;
+        if self.autoload {
+            super::save_show_background(&self.home, self.show_background);
+        }
+        let text = if self.show_background {
+            "Imagen de fondo activada"
+        } else {
+            "Imagen de fondo oculta"
+        };
+        self.show_notice(text, false);
+    }
+
     // --- registro ----------------------------------------------------------------
 
     pub fn append_log(&mut self, text: &str, is_error: bool) {

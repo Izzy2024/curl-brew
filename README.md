@@ -175,7 +175,7 @@ cli/                     TypeScript + React 18 + @zenbu-labs/pixel interactive t
 Tests/Fixtures/          real CLI output captured from each manager
 Scripts/                 package-app.sh, package-dmg.sh, install-cli.sh
 .github/workflows/       release.yml publishes a release when tagging vX.Y.Z
-Resources/               app icon
+Resources/               app icon (`AppIcon.png`), embedded logo (`AppLogo.png`) and optional background (`AppBackground.png`)
 docs/                    architecture plans, migration baseline, Rune pin
 Sources/, Tests/         Swift sources kept as the 1:1 reference for the Rust port
 ```
@@ -190,9 +190,9 @@ Sources/, Tests/         Swift sources kept as the 1:1 reference for the Rust po
 
 The Rust port was written 1:1 against the Swift sources that stay under `Sources/` as reference; `docs/migration/baseline.md` captures the line the port started from. The architecture, concurrency model and testing setup are documented in [DOCUMENTATION.md](DOCUMENTATION.md).
 
-## Credits
+## Artwork & Branding
 
-The icon is the yin-yang from [Icons8](https://icons8.com), in `Resources/AppIcon.png`.
+The app icon (`Resources/AppIcon.png`), in-app emblem (`Resources/AppLogo.png`), and toggleable halftone background (`Resources/AppBackground.png`, controlled from the toolbar **Fondo** button and persisted in `~/.config/curlbrew/preferences.json`) are custom Curlbrew assets.
 
 ## License
 

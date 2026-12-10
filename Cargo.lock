@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "curlbrew-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "curlbrew-core",
  "curlbrew-providers",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "curlbrew-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "nix",
  "plist",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "curlbrew-engine"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "curlbrew-core",
  "curlbrew-providers",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "curlbrew-providers"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "curlbrew-core",
  "plist",

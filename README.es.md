@@ -175,7 +175,7 @@ cli/                     CLI interactivo en TypeScript + React 18 + @zenbu-labs/
 Tests/Fixtures/          salida real de cada CLI, capturada
 Scripts/                 package-app.sh, package-dmg.sh, install-cli.sh
 .github/workflows/       release.yml publica una release al etiquetar vX.Y.Z
-Resources/               icono de la app
+Resources/               icono de la app (`AppIcon.png`), logo incrustado (`AppLogo.png`) y fondo opcional (`AppBackground.png`)
 docs/                    planes de arquitectura, baseline Swift y pin de Rune
 Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 ```
@@ -190,9 +190,9 @@ Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 
 El port a Rust se escribió 1:1 contra las fuentes Swift que siguen bajo `Sources/` como referencia; `docs/migration/baseline.md` captura la línea de partida. La arquitectura, el modelo de concurrencia y el plan de tests están documentados en [DOCUMENTATION.md](DOCUMENTATION.md).
 
-## Créditos
+## Arte e identidad visual
 
-El icono es el yin-yang de [Icons8](https://icons8.com), en `Resources/AppIcon.png`.
+El icono de la app (`Resources/AppIcon.png`), el emblema interno (`Resources/AppLogo.png`) y la ilustración de fondo opcional (`Resources/AppBackground.png`, activable o desactivable desde el botón **Fondo** de la barra superior y guardada en `~/.config/curlbrew/preferences.json`) son recursos propios de Curlbrew.
 
 ## Licencia
 

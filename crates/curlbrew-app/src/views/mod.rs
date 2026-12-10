@@ -13,7 +13,7 @@ pub(crate) mod title_fx;
 
 pub use dialogs::dialogs;
 
-use rune::{Color, Cx, El, col, row, text};
+use rune::{Color, Cx, El, SurfaceFit, col, el, row, text};
 use curlbrew_core::PackageKind;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
@@ -21,6 +21,7 @@ use rune_kit::{
     IconButtonVariant, Kit, Spinner,
 };
 
+use crate::assets;
 use crate::state::{AppState, Section};
 use crate::theme;
 
@@ -34,11 +35,22 @@ pub fn app(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn window(s: &AppState, k: &Kit, cx: &mut Cx<AppState>) -> El {
-    let main = col()
+    let mut main = col()
         .key("main-pane")
         .w_full()
         .h_full()
-        .min_h(0.0)
+        .min_h(0.0);
+    if s.show_background {
+        let tint = k.c.text_base.alpha(if k.dark { 0.18 } else { 0.17 });
+        let backdrop = el()
+            .key("app-background")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pixels_fit(assets::app_background(), SurfaceFit::Fill)
+            .pixels_tint(tint)
+            .a11y_hidden();
+        main = main.child(backdrop);
+    }
+    main = main
         .child(notice_banner(s, k))
         .child(content(s, k).grow(1.0).min_h(0.0))
         .child(log::log_panel(s, k));
@@ -100,12 +112,28 @@ fn sidebar(s: &AppState, k: &Kit) -> El {
         }
         managers = managers.row(row.build(k).key(format!("nav-{}", id.as_str())));
     }
+    let brand = row()
+        .key("sidebar-brand")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(6.0)
+        .py(4.0)
+        .child(
+            el()
+                .key("sidebar-logo")
+                .size(28.0, 28.0)
+                .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
+                .a11y_hidden(),
+        )
+        .child(text("Curlbrew").font(k.ty.body_medium).color(k.c.text_base));
     Sidebar::new()
         .label("Curlbrew")
         .inset(0.0)
-        .header_gap(3.0)
+        .header_gap(4.0)
         .header_padding(2.0, 10.0)
         .row_gap(2.0)
+        .header(brand)
         .header(summary.build(k).key("nav-overview"))
         .section(managers)
         .child(
@@ -140,7 +168,12 @@ fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
                     .w_full()
                     .center_y()
                     .gap(6.0)
-                    .child(icon_el(&theme::APP, k.c.text_accent, 13.0))
+                    .child(
+                        el()
+                            .size(18.0, 18.0)
+                            .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
+                            .a11y_hidden(),
+                    )
                     .child(
                         text(format!("App v{} disponible", release.version))
                             .font(k.ty.small_medium)
@@ -162,7 +195,12 @@ fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
                 .w_full()
                 .center_y()
                 .gap(6.0)
-                .child(icon_el(&theme::APP, k.c.text_faint, 13.0))
+                .child(
+                    el()
+                        .size(18.0, 18.0)
+                        .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(format!("Curlbrew v{version}"))
                         .font(k.ty.small)
@@ -209,6 +247,19 @@ fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
 
 fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
     let mut actions = row().gap(8.0).center_y();
+    actions = actions.child(
+        Button::new("Fondo")
+            .icon(&theme::BACKGROUND)
+            .variant(if s.show_background {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::Ghost
+            })
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.toggle_background())
+            .build(k)
+            .key("toolbar-background"),
+    );
     if s.is_busy {
         actions = actions.child(
             Button::new("Detener")
@@ -294,14 +345,14 @@ pub(crate) fn section_label(k: &Kit, title: impl Into<String>) -> El {
         .w_full()
 }
 
-/// Tarjeta con borde y radio del kit.
+/// Tarjeta con borde y radio del kit (ligeramente translúcida para dejar respirar el fondo).
 pub(crate) fn card(k: &Kit) -> El {
     col()
         .gap(10.0)
         .padding(14.0)
         .w_full()
         .radius(k.radius.lg)
-        .fill(k.c.layer_01)
+        .fill(k.c.layer_01.alpha(0.89))
         .border(1.0, k.c.border_weak)
 }
 

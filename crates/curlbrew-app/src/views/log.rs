@@ -75,7 +75,11 @@ pub fn log_panel(s: &AppState, k: &Kit) -> El {
         .gap(6.0)
         .px(14.0)
         .py(8.0)
-        .fill(k.c.layer_01)
+        .fill(if s.show_background {
+            k.c.layer_01.alpha(0.88)
+        } else {
+            k.c.layer_01
+        })
         .border(1.0, k.c.border_weak)
         .child(header);
     if let Some(progress) = &s.active_progress {

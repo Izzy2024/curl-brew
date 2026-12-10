@@ -188,6 +188,11 @@ icon!(
     "curlbrew-app",
     r#"<rect x="2.4" y="2.4" width="11.2" height="11.2" rx="3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5.6 9.6c1.9.7 3.1-.2 3.2-1.7.1-1.4-.6-2.6-1.7-2.6-1 0-1.5.8-1.4 1.8" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round"/>"#
 );
+icon!(
+    BACKGROUND,
+    "curlbrew-background",
+    r#"<rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.2" fill="none"/><circle cx="5.7" cy="6.2" r="1.1" fill="currentColor"/><path d="M3.2 11.4 6.5 8.1l2.2 2.2 1.7-1.7 2.4 2.8" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
 
 /// Icono del gestor a partir de su identificador, con `cube` para gestores desconocidos.
 pub fn provider_icon(id: &str) -> &'static Icon {

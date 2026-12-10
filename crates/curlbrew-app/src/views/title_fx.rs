@@ -1,10 +1,6 @@
-//! El estado vacío de "Actualizaciones pendientes": el nombre de la app y la bolita.
+//! El estado vacío de "Actualizaciones pendientes": el nombre de la app y el emblema de Curlbrew.
 //!
-//! La marca de Curlbrew no es un círculo: es un yin-yang, dos mitades en curva con un punto en
-//! cada una. Por eso "curve view" no es aquí un adorno — todo lo que se dibuja son curvas, y el
-//! conjunto gira sobre su propio centro.
-//!
-//! La bolita **espera quieta** hasta que alguien la toca. Al tocarla da un salto, se inclina y
+//! El emblema **espera quieto** hasta que alguien lo toca. Al tocarlo da un salto, se inclina y
 //! arranca a girar; el giro sigue hasta el siguiente toque. Es la diferencia entre un adorno que
 //! se mueve solo y algo con lo que se puede jugar.
 //!
@@ -15,8 +11,10 @@
 //!
 //! Ver `docs/superpowers/plans/animation-todo-al-dia.md`.
 
-use rune::{El, Live, Shape, canvas, text};
+use rune::{El, Live, SurfaceFit, el, text};
 use rune_kit::Kit;
+
+use crate::assets;
 
 /// El nombre de la aplicación, como se escribe en la interfaz.
 pub const WORDMARK: &str = "Curlbrew";
@@ -36,8 +34,8 @@ const HOP: f64 = 0.46;
 const HOP_LIFT: f32 = 9.0;
 const HOP_TILT: f32 = 0.13;
 
-/// Diámetro de la bolita, que fija la altura del bloque.
-const BALL: f32 = 40.0;
+/// Diámetro del emblema de la marca en el estado vacío.
+const BALL: f32 = 56.0;
 /// El nombre se pinta más grande que cualquier token de la escala: es el protagonista del estado
 /// vacío, no un rótulo más.
 const NAME_SIZE: f32 = 26.0;
@@ -224,9 +222,10 @@ pub fn title(k: &Kit, fx: &TitleFx, now: f64) -> El {
         .label(WORDMARK);
 
     let (lift, turn) = fx.pose(now);
-    let ball = canvas(ball_shape(ink, k.c.bg_deep))
+    let ball = el()
         .key("title-ball")
         .size(BALL, BALL)
+        .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
         .rotate(turn)
         .offset(0.0, lift)
         .on_press(|s: &mut crate::state::AppState| {
@@ -234,9 +233,9 @@ pub fn title(k: &Kit, fx: &TitleFx, now: f64) -> El {
         })
         .role("button")
         .label(if fx.spinning() {
-            "La bolita de Curlbrew, girando. Tócala para que dé un salto."
+            "El emblema de Curlbrew, girando. Tócalo para que dé un salto."
         } else {
-            "La bolita de Curlbrew. Tócala y se pone a girar."
+            "El emblema de Curlbrew. Tócalo y se pone a girar."
         });
 
     rune::col()
@@ -254,52 +253,6 @@ pub fn title(k: &Kit, fx: &TitleFx, now: f64) -> El {
                 .live_offset(&fx.detail_offset)
                 .wrap(),
         )
-}
-
-/// La bolita: un yin-yang de dos mitades, dibujado con arcos y círculos.
-///
-/// El contorno son dos semicírculos de radio `r`; el eje son dos arcos de radio `r/2`, uno que
-/// sube y otro que baja, y cada mitad lleva su punto en el centro. La quiralidad no es libre: se
-/// elige para que coincida con `Resources/AppIcon.png` — media luna oscura a la derecha, punto
-/// claro arriba.
-fn ball_shape(ink: rune::Color, paper: rune::Color) -> Shape {
-    let r = BALL / 2.0;
-    let c = r;
-    let d = r * 2.0;
-    let half = r / 2.0;
-    let dot = r / 4.0;
-    let dot_d = dot * 2.0;
-    // `format!` no interpola un menos delante de la expresión: los desplazamientos negativos se
-    // calculan aquí y se pasan como valor.
-    let back = -d;
-    let up_r = -r;
-    let down = -dot_d;
-
-    // Disco completo con el papel, y encima la media luna de tinta. Con la media luna hacia la
-    // derecha el borde se recorre en sentido antihorario (`sweep = 0`), el arco de la mitad
-    // superior sube (`1`) y el de la inferior baja (`0`). Barrer en 1/1/0 da la imagen
-    // especular, que no es la marca.
-    let disc = format!(
-        "M{c},{y} a{r},{r} 0 0 1 0,{d} a{r},{r} 0 0 1 0,{back} z",
-        y = c - r
-    );
-    let yin = format!(
-        "M{c},{y} a{r},{r} 0 0 0 0,{d} a{half},{half} 0 0 1 0,{up_r} a{half},{half} 0 0 0 0,{up_r} z",
-        y = c - r,
-    );
-    // Los puntos van centrados en cada mitad: el oscuro en la clara (arriba), el claro en la
-    // oscura (abajo).
-    let dot_path =
-        |y: f32| format!("M{c},{y} a{dot},{dot} 0 0 1 0,{dot_d} a{dot},{dot} 0 0 1 0,{down} z");
-    let dot_light = c - half - dot;
-    let dot_dark = c + half - dot;
-
-    Shape::new()
-        .fill_svg(&disc, paper)
-        .fill_svg(&yin, ink)
-        .fill_svg(&dot_path(dot_light), ink)
-        .fill_svg(&dot_path(dot_dark), paper)
-        .view_box(BALL, BALL)
 }
 
 #[cfg(test)]
@@ -444,12 +397,5 @@ mod tests {
             let v = eased(f64::from(i) / 100.0);
             assert!((0.0..=1.0).contains(&v), "{v} fuera de rango");
         }
-    }
-
-    #[test]
-    fn the_ball_is_a_yin_yang_not_a_plain_disc() {
-        let shape = ball_shape(rune::Color::WHITE, rune::Color::BLACK);
-        assert!(!shape.is_empty(), "la bolita dibuja algo");
-        assert!(shape.overlaps(), "las dos mitades se solapan en el eje");
     }
 }

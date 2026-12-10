@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod assets;
 mod demo;
 mod state;
 mod theme;

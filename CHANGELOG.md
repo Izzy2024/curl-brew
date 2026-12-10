@@ -2,6 +2,17 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.1.1] - 2026-12-10
+
+### Added
+- **Nuevo logo e icono de Dock en la app de escritorio (`Curlbrew.app`).** Reemplazados `Resources/AppIcon.png` (recortado y centrado a proporción estándar del Dock de macOS) y `Resources/AppLogo.png` (incrustado vía `crates/curlbrew-app/src/assets.rs`) en la cabecera de la barra lateral, el pie de actualización de la app y el emblema interactivo de "Todo al día".
+- **Imagen de fondo opcional en la app de escritorio (`Resources/AppBackground.png`).** Ilustración en semitono adaptable automáticamente al modo claro y oscuro, con botón **Fondo** en la barra superior para activarla o quitarla y persistencia en `~/.config/curlbrew/preferences.json`.
+
+### Fixed
+- **Fórmulas Homebrew calificadas por tap (`org/tap/pkg`).** `curlbrew-engine` y el CLI ahora resuelven correctamente actualizaciones reportadas con nombre completo de tap (por ejemplo `anomalyco/tap/opencode-v2`) frente al nombre corto instalado (`opencode-v2`), sin bloquear el resto de actualizaciones ni fallar con *"no está en el inventario"*.
+- **Actualizar todo (`a` / `U`) en el CLI.** Corregida la detección de mayúsculas (`Shift+u` / `Bloq Mayús`), añadida caja visible de confirmación con `Enter` para lotes y acceso rápido directo desde cualquier vista.
+- **Compatibilidad con `huacnlee/cargo`.** `Scripts/package-app.sh`, `Scripts/install-cli.sh` y `cli/src/core/engine.ts` ahora localizan los binarios compilados tanto bajo el Cargo oficial (`CARGO_TARGET_DIR`) como bajo `huacnlee/cargo` (`./target`).
+
 ## [1.1.0] - 2026-12-09
 
 ### Added
