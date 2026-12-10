@@ -2,7 +2,9 @@
 
 use curlbrew_core::{InstalledPackage, PackageKindFilter, PackageSort, ProviderId};
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Spinner, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Spinner, Switch, TextInput,
+};
 
 use super::{
     DETAIL_WIDTH, command_card, empty_state, field_row, icon_el, kind_badge, kind_title,
@@ -139,7 +141,10 @@ fn package_list(s: &AppState, k: &Kit, id: &ProviderId) -> El {
         } else if s.upgrades_only {
             ("No hay actualizaciones", "Todos los paquetes están al día.")
         } else {
-            ("Nada en esta lista", "No hay paquetes que coincidan con el filtro.")
+            (
+                "Nada en esta lista",
+                "No hay paquetes que coincidan con el filtro.",
+            )
         };
         return col()
             .key("package-list")
@@ -213,11 +218,19 @@ fn package_row(s: &AppState, k: &Kit, package: &InstalledPackage) -> El {
         )
         .child(kind_badge(k, package.kind));
     if let Some(upgrade) = upgrade {
-        content = content.child(upgrade_badge(k, &package.version, &upgrade.available_version));
+        content = content.child(upgrade_badge(
+            k,
+            &package.version,
+            &upgrade.available_version,
+        ));
     }
     let row_el = k.interactive(
         row()
-            .key(format!("package-{}-{}", package.kind.as_str(), package.name))
+            .key(format!(
+                "package-{}-{}",
+                package.kind.as_str(),
+                package.name
+            ))
             .w_full()
             .min_w(0.0)
             .center_y()
@@ -325,7 +338,10 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
                         .truncate(),
                 );
             }
-            let location = details.location.clone().or_else(|| package.location.clone());
+            let location = details
+                .location
+                .clone()
+                .or_else(|| package.location.clone());
             if let Some(location) = location {
                 block = block.child(field_row(k, "Ruta", &location));
             }
@@ -371,6 +387,7 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
     {
         body = body.child(command_card(
             k,
+            s.show_background,
             "Actualizar ejecutaría",
             &preview,
             "detail-copy-upgrade",
@@ -379,6 +396,7 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
     if let Some(preview) = s.preview(package, false) {
         body = body.child(command_card(
             k,
+            s.show_background,
             "Desinstalar ejecutaría",
             &preview,
             "detail-copy-uninstall",
@@ -415,20 +433,21 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
                 .build(k)
                 .key("detail-uninstall"),
         );
-    panel.child(
-        k.scroll_bar(
-            col()
-                .key("detail-body")
-                .w_full()
-                .min_w(0.0)
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body),
+    panel
+        .child(
+            k.scroll_bar(
+                col()
+                    .key("detail-body")
+                    .w_full()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(body),
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0),
         )
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0),
-    )
-    .child(actions)
+        .child(actions)
 }

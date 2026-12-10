@@ -18,11 +18,11 @@ mod model;
 mod operations;
 mod queries;
 
+pub(crate) use backend::BgEvent;
+pub(crate) use model::NOTICE_SECONDS;
 pub use model::{
     FRAME_KEY, LOG_LIMIT, LogLine, PendingOperation, ProviderSnapshot, Section, StatusNotice,
 };
-pub(crate) use backend::BgEvent;
-pub(crate) use model::NOTICE_SECONDS;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,7 +33,9 @@ use curlbrew_core::{
     Locating, PackageDetails, PackageKindFilter, PackageProvider, PackageSort, PackageUpgrade,
     ProcessCommandRunner, ProviderId, RemotePackage,
 };
-use curlbrew_providers::{AllowlistedShellRunner, CurlCatalog, CurlInstallerStatus, ProviderCatalog};
+use curlbrew_providers::{
+    AllowlistedShellRunner, CurlCatalog, CurlInstallerStatus, ProviderCatalog,
+};
 use rune::{TextEdit, Waker};
 use rune_kit::shell::PaneState;
 
@@ -211,7 +213,8 @@ impl AppState {
     fn production_backends() -> Self {
         let locator = BinaryLocator::from_environment();
         let direct = ProcessCommandRunner::new(false);
-        let shell = AllowlistedShellRunner::new(CurlCatalog::commands(), ProcessCommandRunner::new(true));
+        let shell =
+            AllowlistedShellRunner::new(CurlCatalog::commands(), ProcessCommandRunner::new(true));
         let providers = ProviderCatalog::make_all(locator.clone(), direct);
         let providers = providers.into_iter().map(Arc::from).collect();
         Self::with_backends(
@@ -259,16 +262,33 @@ fn load_show_background(home: &str) -> bool {
         .is_none_or(|prefs| prefs.show_background)
 }
 
-pub(super) fn save_show_background(home: &str, show_background: bool) {
+/// Guarda la preferencia de fondo y reporta si el disco la aceptó.
+///
+/// Escribe a un archivo temporal y lo renombra: una escritura truncada (o un corte de energía
+/// a mitad) dejaría un JSON inválido que `load_show_background` degrada a "activado" para
+/// siempre, ocultando la preferencia real del usuario.
+pub(super) fn save_show_background(home: &str, show_background: bool) -> bool {
     let Some(path) = preferences_path(home) else {
-        return;
+        return false;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
     }
-    if let Ok(json) = serde_json::to_string_pretty(&Preferences { show_background }) {
-        let _ = std::fs::write(path, json);
+    let Ok(json) = serde_json::to_string_pretty(&Preferences { show_background }) else {
+        return false;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
     }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

@@ -2,16 +2,22 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.1.2] - 2026-12-11
+
+### Fixed
+- **El logotipo y el fondo ya no pueden quedar en blanco en silencio.** Si un PNG incrustado no decodificaba, el `OnceLock` cacheaba una imagen vacía para siempre y la interfaz pintaba un hueco sin ningún aviso. La decodificación pasa por una función que verifica el resultado (`cached_pixels_are_never_empty`) y falla en pruebas si el PNG deja de decodificar.
+- **La preferencia de fondo se guarda de forma atómica.** `preferences.json` se escribía directamente: un corte a mitad dejaba un JSON inválido que el arranque degradaba a «fondo activado» para siempre, ocultando la elección real. Ahora se escribe a un temporal y se renombra.
+- **Un fallo al guardar la preferencia se avisa en pantalla.** `toggle_background` ignoraba el resultado de la escritura: el usuario veía el cambio, reiniciaba y lo encontraba revertido sin ninguna pista. Ahora el aviso distingue entre «ocultada» y «ocultada, pero no se pudo guardar».
+- **Las tarjetas vuelven a ser opacas con el fondo apagado.** `card()` aplicaba una translucidez fija del 89 % aunque no hubiera ilustración detrás, pagando composición por un hueco que se veía igual. La opacidad ahora depende de si el fondo está visible, en las tarjetas de gestor, las de grupo de actualizaciones, la de instalador y las de comando.
+
+### Changed
+- **El emblema «Todo al día» es ahora el logotipo incrustado,** no un yin-yang dibujado con arcos. Se elimina `ball_shape` (52 líneas de SVG) y el emblema crece de 40 a 56 pt. La animación de salto y giro no cambia.
+
 ## [1.1.1] - 2026-12-10
 
 ### Added
 - **Nuevo logo e icono de Dock en la app de escritorio (`Curlbrew.app`).** Reemplazados `Resources/AppIcon.png` (recortado y centrado a proporción estándar del Dock de macOS) y `Resources/AppLogo.png` (incrustado vía `crates/curlbrew-app/src/assets.rs`) en la cabecera de la barra lateral, el pie de actualización de la app y el emblema interactivo de "Todo al día".
 - **Imagen de fondo opcional en la app de escritorio (`Resources/AppBackground.png`).** Ilustración en semitono adaptable automáticamente al modo claro y oscuro, con botón **Fondo** en la barra superior para activarla o quitarla y persistencia en `~/.config/curlbrew/preferences.json`.
-
-### Fixed
-- **Fórmulas Homebrew calificadas por tap (`org/tap/pkg`).** `curlbrew-engine` y el CLI ahora resuelven correctamente actualizaciones reportadas con nombre completo de tap (por ejemplo `anomalyco/tap/opencode-v2`) frente al nombre corto instalado (`opencode-v2`), sin bloquear el resto de actualizaciones ni fallar con *"no está en el inventario"*.
-- **Actualizar todo (`a` / `U`) en el CLI.** Corregida la detección de mayúsculas (`Shift+u` / `Bloq Mayús`), añadida caja visible de confirmación con `Enter` para lotes y acceso rápido directo desde cualquier vista.
-- **Compatibilidad con `huacnlee/cargo`.** `Scripts/package-app.sh`, `Scripts/install-cli.sh` y `cli/src/core/engine.ts` ahora localizan los binarios compilados tanto bajo el Cargo oficial (`CARGO_TARGET_DIR`) como bajo `huacnlee/cargo` (`./target`).
 
 ## [1.1.0] - 2026-12-09
 
@@ -27,6 +33,11 @@ All notable changes to Curlbrew will be documented in this file.
 - **Modos no interactivos y de prueba:** `curlbrew --demo`, `curlbrew --dry-run`, `curlbrew --plain` y `curlbrew --json`.
 - **Instalador local `Scripts/install-cli.sh`:** compila `curlbrew-engine` (release) y el paquete `cli/`, los instala en `~/.curlbrew-cli` y enlaza `~/.local/bin/curlbrew` sin `sudo` (con soporte para `--uninstall`).
 - **Suites de pruebas:** 14 tests de integración en `crates/curlbrew-engine/tests/engine_tests.rs` y 28 tests unitarios/humo en `cli/test/core.test.js`.
+
+### Fixed
+- **Fórmulas Homebrew calificadas por tap (`org/tap/pkg`).** `curlbrew-engine` y el CLI ahora resuelven correctamente actualizaciones reportadas con nombre completo de tap (por ejemplo `anomalyco/tap/opencode-v2`) frente al nombre corto instalado (`opencode-v2`), sin bloquear el resto de actualizaciones ni fallar con *"no está en el inventario"*.
+- **Actualizar todo (`a` / `U`) en el CLI.** Corregida la detección de mayúsculas (`Shift+u` / `Bloq Mayús`), añadida caja visible de confirmación con `Enter` para lotes y acceso rápido directo desde cualquier vista.
+- **Compatibilidad con `huacnlee/cargo`.** `Scripts/package-app.sh`, `Scripts/install-cli.sh` y `cli/src/core/engine.ts` ahora localizan los binarios compilados tanto bajo el Cargo oficial (`CARGO_TARGET_DIR`) como bajo `huacnlee/cargo` (`./target`).
 
 ## [1.0.3] - 2026-12-03
 

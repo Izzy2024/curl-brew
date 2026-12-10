@@ -13,7 +13,11 @@ pub fn overview(s: &AppState, k: &Kit) -> El {
     let mut body = col().w_full().gap(16.0).padding(20.0).child(pending(s, k));
     body = body
         .child(section_label(k, "Gestores en este Mac"))
-        .children(s.snapshots.iter().map(|snapshot| manager_card(s, k, snapshot)));
+        .children(
+            s.snapshots
+                .iter()
+                .map(|snapshot| manager_card(s, k, snapshot)),
+        );
     k.scroll_bar(
         col()
             .key("overview")
@@ -30,15 +34,11 @@ fn pending(s: &AppState, k: &Kit) -> El {
     let total = s.total_upgrade_count();
     let pending = !groups.is_empty();
     let mut block = col().w_full().gap(10.0);
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text(format!("ACTUALIZACIONES PENDIENTES · {total}"))
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint),
-        );
+    let mut header = row().w_full().center_y().gap(8.0).child(
+        text(format!("ACTUALIZACIONES PENDIENTES · {total}"))
+            .font(k.ty.small_medium)
+            .color(k.c.text_faint),
+    );
     if s.is_checking_upgrades {
         header = header.child(Spinner::new().size(12.0).build(k));
     }
@@ -70,18 +70,17 @@ fn pending(s: &AppState, k: &Kit) -> El {
     )
 }
 
-fn upgrade_group(
-    s: &AppState,
-    k: &Kit,
-    id: &ProviderId,
-    upgrades: &[PackageUpgrade],
-) -> El {
+fn upgrade_group(s: &AppState, k: &Kit, id: &ProviderId, upgrades: &[PackageUpgrade]) -> El {
     let name = s.display_name(id).to_owned();
     let head = row()
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(icon_el(theme::provider_icon(id.as_str()), k.c.text_muted, 14.0))
+        .child(icon_el(
+            theme::provider_icon(id.as_str()),
+            k.c.text_muted,
+            14.0,
+        ))
         .child(text(name).font(k.ty.body_medium).color(k.c.text_base))
         .child(rune::el().grow(1.0))
         .child(
@@ -99,7 +98,7 @@ fn upgrade_group(
     for upgrade in upgrades {
         list = list.child(upgrade_row(s, k, upgrade));
     }
-    card(k)
+    card(k, s.show_background)
         .key(format!("upgrade-group-{}", id.as_str()))
         .child(head)
         .child(list)
@@ -113,7 +112,11 @@ fn upgrade_row(s: &AppState, k: &Kit, upgrade: &PackageUpgrade) -> El {
         .map(|p| p.version.clone())
         .unwrap_or_else(|| upgrade.installed_version.clone());
     row()
-        .key(format!("upgrade-{}-{}", upgrade.kind.as_str(), upgrade.name))
+        .key(format!(
+            "upgrade-{}-{}",
+            upgrade.kind.as_str(),
+            upgrade.name
+        ))
         .w_full()
         .center_y()
         .gap(8.0)
@@ -162,8 +165,16 @@ fn manager_card(s: &AppState, k: &Kit, snapshot: &ProviderSnapshot) -> El {
                 .w_full()
                 .center_y()
                 .gap(8.0)
-                .child(icon_el(theme::provider_icon(id.as_str()), k.c.text_base, 16.0))
-                .child(text(snapshot.name.clone()).font(k.ty.body_medium).color(k.c.text_base))
+                .child(icon_el(
+                    theme::provider_icon(id.as_str()),
+                    k.c.text_base,
+                    16.0,
+                ))
+                .child(
+                    text(snapshot.name.clone())
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_base),
+                )
                 .child(rune::el().grow(1.0))
                 .child(
                     text(format!("{} paquetes", snapshot.package_count))
@@ -177,7 +188,7 @@ fn manager_card(s: &AppState, k: &Kit, snapshot: &ProviderSnapshot) -> El {
                 .color(k.c.text_muted)
                 .wrap(),
         );
-    let mut box_el = card(k)
+    let mut box_el = card(k, s.show_background)
         .key(format!("manager-{}", id.as_str()))
         .child(k.interactive(clickable));
     if let Some(error) = &snapshot.load_error {

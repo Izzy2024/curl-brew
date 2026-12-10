@@ -38,15 +38,11 @@ pub fn installers(s: &AppState, k: &Kit) -> El {
 
 fn list(s: &AppState, k: &Kit) -> El {
     if s.installers.is_empty() {
-        return col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(empty_state(
-                k,
-                "Sin instaladores",
-                "El catálogo de instaladores está vacío en esta compilación.",
-            ));
+        return col().w_full().grow(1.0).min_h(0.0).child(empty_state(
+            k,
+            "Sin instaladores",
+            "El catálogo de instaladores está vacío en esta compilación.",
+        ));
     }
     let mut body = col().w_full().gap(4.0).padding(12.0);
     for status in &s.installers {
@@ -83,35 +79,48 @@ fn installer_row(s: &AppState, k: &Kit, status: &CurlInstallerStatus) -> El {
         .padding(8.0)
         .radius(k.radius.md)
         .role("button")
-        .label(format!("{} {}", status.installer.name, presence_title(&status.presence)))
-        .fill(if selected { k.c.layer_02 } else { k.c.layer_01 })
-        .border(1.0, if selected { k.c.border_active } else { k.c.border_weak })
-        .on_press(move |s: &mut AppState| s.select_installer(id.clone()))
-        .child(k.interactive(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(icon_el(icon, ink, 14.0))
-                .child(
-                    col()
-                        .gap(1.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            text(status.installer.name.clone())
-                                .font(k.ty.ui_medium)
-                                .color(k.c.text_base)
-                                .truncate(),
-                        )
-                        .child(
-                            text(presence_title(&status.presence))
-                                .font(k.ty.caption())
-                                .color(k.c.text_muted)
-                                .truncate(),
-                        ),
-                ),
+        .label(format!(
+            "{} {}",
+            status.installer.name,
+            presence_title(&status.presence)
         ))
+        .fill(if selected { k.c.layer_02 } else { k.c.layer_01 })
+        .border(
+            1.0,
+            if selected {
+                k.c.border_active
+            } else {
+                k.c.border_weak
+            },
+        )
+        .on_press(move |s: &mut AppState| s.select_installer(id.clone()))
+        .child(
+            k.interactive(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(icon_el(icon, ink, 14.0))
+                    .child(
+                        col()
+                            .gap(1.0)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(
+                                text(status.installer.name.clone())
+                                    .font(k.ty.ui_medium)
+                                    .color(k.c.text_base)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(presence_title(&status.presence))
+                                    .font(k.ty.caption())
+                                    .color(k.c.text_muted)
+                                    .truncate(),
+                            ),
+                    ),
+            ),
+        )
 }
 
 fn detail(s: &AppState, k: &Kit) -> El {
@@ -133,7 +142,7 @@ fn detail(s: &AppState, k: &Kit) -> El {
     };
     let installer = &status.installer;
     let installed = matches!(status.presence, CurlPresence::Installed { .. });
-    let mut body = card(k)
+    let mut body = card(k, s.show_background)
         .key("installer-card")
         .items_start()
         .child(

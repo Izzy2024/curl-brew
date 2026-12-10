@@ -13,8 +13,8 @@ pub(crate) mod title_fx;
 
 pub use dialogs::dialogs;
 
-use rune::{Color, Cx, El, SurfaceFit, col, el, row, text};
 use curlbrew_core::PackageKind;
+use rune::{Color, Cx, El, SurfaceFit, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, IconButton,
@@ -35,11 +35,7 @@ pub fn app(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn window(s: &AppState, k: &Kit, cx: &mut Cx<AppState>) -> El {
-    let mut main = col()
-        .key("main-pane")
-        .w_full()
-        .h_full()
-        .min_h(0.0);
+    let mut main = col().key("main-pane").w_full().h_full().min_h(0.0);
     if s.show_background {
         let tint = k.c.text_base.alpha(if k.dark { 0.18 } else { 0.17 });
         let backdrop = el()
@@ -120,8 +116,7 @@ fn sidebar(s: &AppState, k: &Kit) -> El {
         .px(6.0)
         .py(4.0)
         .child(
-            el()
-                .key("sidebar-logo")
+            el().key("sidebar-logo")
                 .size(28.0, 28.0)
                 .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
                 .a11y_hidden(),
@@ -169,8 +164,7 @@ fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
                     .center_y()
                     .gap(6.0)
                     .child(
-                        el()
-                            .size(18.0, 18.0)
+                        el().size(18.0, 18.0)
                             .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
                             .a11y_hidden(),
                     )
@@ -196,8 +190,7 @@ fn sidebar_app_footer(s: &AppState, k: &Kit) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(
-                    el()
-                        .size(18.0, 18.0)
+                    el().size(18.0, 18.0)
                         .pixels_fit(assets::app_logo(), SurfaceFit::Fit)
                         .a11y_hidden(),
                 )
@@ -281,9 +274,7 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
                 .key("toolbar-reload"),
         );
     }
-    Toolbar::new()
-        .title(s.section.title(s))
-        .trailing(actions)
+    Toolbar::new().title(s.section.title(s)).trailing(actions)
 }
 
 // --- piezas compartidas ---------------------------------------------------------------------
@@ -345,32 +336,51 @@ pub(crate) fn section_label(k: &Kit, title: impl Into<String>) -> El {
         .w_full()
 }
 
-/// Tarjeta con borde y radio del kit (ligeramente translúcida para dejar respirar el fondo).
-pub(crate) fn card(k: &Kit) -> El {
+/// Tarjeta con borde y radio del kit.
+///
+/// La translucidez solo tiene sentido con la ilustración detrás: con el fondo apagado la tarjeta
+/// vuelve a ser opaca, para no pagar composición por un hueco que se ve igual.
+pub(crate) fn card(k: &Kit, show_background: bool) -> El {
+    let fill = if show_background {
+        k.c.layer_01.alpha(0.89)
+    } else {
+        k.c.layer_01
+    };
     col()
         .gap(10.0)
         .padding(14.0)
         .w_full()
         .radius(k.radius.lg)
-        .fill(k.c.layer_01.alpha(0.89))
+        .fill(fill)
         .border(1.0, k.c.border_weak)
 }
 
 /// Caja monoespaciada seleccionable para comandos y rutas.
 pub(crate) fn command_box(k: &Kit, command: &str) -> El {
-    col().w_full().padding(10.0).radius(k.radius.md).fill(k.c.layer_02).child(
-        text(command.to_owned())
-            .font(k.ty.mono)
-            .color(k.c.text_base)
-            .selectable(true)
-            .wrap(),
-    )
+    col()
+        .w_full()
+        .padding(10.0)
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .child(
+            text(command.to_owned())
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .selectable(true)
+                .wrap(),
+        )
 }
 
 /// Tarjeta con un comando exacto a la vista y su botón de copiar.
-pub(crate) fn command_card(k: &Kit, title: &str, command: &str, key: &str) -> El {
+pub(crate) fn command_card(
+    k: &Kit,
+    show_background: bool,
+    title: &str,
+    command: &str,
+    key: &str,
+) -> El {
     let command = command.to_owned();
-    card(k)
+    card(k, show_background)
         .key(format!("{key}-card"))
         .items_start()
         .gap(6.0)
@@ -399,7 +409,13 @@ pub(crate) fn field_row(k: &Kit, label: &str, value: &str) -> El {
         .w_full()
         .gap(12.0)
         .items_start()
-        .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).w(96.0).shrink())
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .w(96.0)
+                .shrink(),
+        )
         .child(
             text(value.to_owned())
                 .font(k.ty.ui)
@@ -453,7 +469,11 @@ pub(crate) fn empty_state(k: &Kit, title: &str, detail: &str) -> El {
         .py(28.0)
         .center()
         .gap(6.0)
-        .child(text(title.to_owned()).font(k.ty.body_medium).color(k.c.text_base))
+        .child(
+            text(title.to_owned())
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
         .child(
             text(detail.to_owned())
                 .font(k.ty.ui)

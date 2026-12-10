@@ -137,17 +137,31 @@ impl AppState {
     }
 
     /// Alterna la imagen de fondo decorativa y guarda la preferencia en producción.
+    ///
+    /// El aviso distingue entre "cambió y se guardó" y "cambió, pero no se pudo guardar": si la
+    /// persistencia falla en silencio el usuario ve el cambio, reinicia la app y lo encuentra
+    /// revertido sin ninguna pista de por qué.
     pub fn toggle_background(&mut self) {
         self.show_background = !self.show_background;
-        if self.autoload {
-            super::save_show_background(&self.home, self.show_background);
-        }
-        let text = if self.show_background {
-            "Imagen de fondo activada"
+        let saved = if self.autoload {
+            super::save_show_background(&self.home, self.show_background)
         } else {
-            "Imagen de fondo oculta"
+            true
         };
-        self.show_notice(text, false);
+        let on = self.show_background;
+        self.show_notice(
+            match (on, saved) {
+                (true, true) => "Imagen de fondo activada".to_owned(),
+                (false, true) => "Imagen de fondo oculta".to_owned(),
+                (true, false) => {
+                    "Imagen de fondo activada. No se pudo guardar la preferencia".to_owned()
+                }
+                (false, false) => {
+                    "Imagen de fondo oculta. No se pudo guardar la preferencia".to_owned()
+                }
+            },
+            !saved,
+        );
     }
 
     // --- registro ----------------------------------------------------------------
@@ -341,7 +355,9 @@ impl AppState {
             return;
         }
         if updater::AppLocation::bundle().is_none() {
-            self.fail("Esta copia no se puede reemplazar. Muévela a Aplicaciones y ábrela desde ahí.");
+            self.fail(
+                "Esta copia no se puede reemplazar. Muévela a Aplicaciones y ábrela desde ahí.",
+            );
             return;
         }
         self.app_update_presented = true;
@@ -357,7 +373,9 @@ impl AppState {
         };
         let Some(bundle) = updater::AppLocation::bundle() else {
             self.app_update_presented = false;
-            self.fail("Esta copia no se puede reemplazar. Muévela a Aplicaciones y ábrela desde ahí.");
+            self.fail(
+                "Esta copia no se puede reemplazar. Muévela a Aplicaciones y ábrela desde ahí.",
+            );
             return;
         };
         self.app_update_presented = false;
