@@ -31,6 +31,7 @@ struct MockProvider {
     installed: Vec<InstalledPackage>,
     load_error: Option<String>,
     upgrades: Vec<PackageUpgrade>,
+    transactional: bool,
 }
 
 impl MockProvider {
@@ -98,13 +99,49 @@ impl PackageProvider for MockProvider {
     }
 
     fn plan_upgrade(&self, package: Option<&InstalledPackage>) -> Option<PlannedCommand> {
+        if self.transactional {
+            return None;
+        }
         let package = package?;
         Some(PlannedCommand::new(
             vec![self.binary(), "upgrade".to_owned(), package.name.clone()],
             format!("Actualizar {} con {}", package.name, self.name),
         ))
     }
+
+    fn plan_upgrade_commands(&self, packages: &[InstalledPackage]) -> Vec<PlannedCommand> {
+        if self.transactional {
+            if packages.is_empty() {
+                return Vec::new();
+            }
+            return vec![PlannedCommand::new(
+                pacman_argv(),
+                "Actualizar todo el sistema con Pacman",
+            )];
+        }
+        let mut sorted: Vec<&InstalledPackage> = packages.iter().collect();
+        sorted.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        sorted
+            .into_iter()
+            .filter_map(|package| self.plan_upgrade(Some(package)))
+            .collect()
+    }
 }
+
+fn pacman_argv() -> Vec<String> {
+    ["sudo", "-n", "pacman", "-Syu", "--noconfirm"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+const PACMAN_UPGRADE_DISPLAY: &str = "sudo -n pacman -Syu --noconfirm";
+const PACMAN_UPGRADE_ERROR: &str = "Pacman solo admite actualización completa del sistema (usa «Actualizar todo» / pacman -Syu) para evitar actualizaciones parciales";
 
 fn demo_providers() -> Vec<Box<dyn PackageProvider>> {
     let jq = InstalledPackage::new("jq", "1.7.1", ProviderId::homebrew(), PackageKind::Formula)
@@ -127,6 +164,7 @@ fn demo_providers() -> Vec<Box<dyn PackageProvider>> {
             },
             installed: vec![jq, ripgrep],
             load_error: None,
+            transactional: false,
             upgrades: vec![PackageUpgrade::new(
                 "jq",
                 ProviderId::homebrew(),
@@ -145,6 +183,7 @@ fn demo_providers() -> Vec<Box<dyn PackageProvider>> {
             },
             installed: vec![typescript],
             load_error: None,
+            transactional: false,
             upgrades: vec![PackageUpgrade::new(
                 "typescript",
                 ProviderId::npm(),
@@ -162,6 +201,7 @@ fn demo_providers() -> Vec<Box<dyn PackageProvider>> {
             },
             installed: Vec::new(),
             load_error: Some("pnpm no está instalado".to_owned()),
+            transactional: false,
             upgrades: Vec::new(),
         }),
         Box::new(MockProvider {
@@ -173,9 +213,55 @@ fn demo_providers() -> Vec<Box<dyn PackageProvider>> {
             },
             installed: Vec::new(),
             load_error: None,
+            transactional: false,
             upgrades: Vec::new(),
         }),
     ]
+}
+
+fn provider_with_upgrades(
+    id: &str,
+    name: &'static str,
+    names: &[&str],
+    transactional: bool,
+) -> MockProvider {
+    let provider_id = ProviderId::new(id);
+    let installed = names
+        .iter()
+        .map(|name| {
+            InstalledPackage::new(
+                *name,
+                "1.0.0",
+                provider_id.clone(),
+                PackageKind::GlobalPackage,
+            )
+        })
+        .collect();
+    let upgrades = names
+        .iter()
+        .map(|name| {
+            PackageUpgrade::new(
+                *name,
+                provider_id.clone(),
+                PackageKind::GlobalPackage,
+                "1.0.0",
+                "1.1.0",
+                false,
+            )
+        })
+        .collect();
+    MockProvider {
+        id: provider_id,
+        name,
+        availability: ProviderAvailability::Available {
+            version: format!("{name} 1.0.0"),
+            binary: format!("/mock/{id}"),
+        },
+        installed,
+        load_error: None,
+        upgrades,
+        transactional,
+    }
 }
 
 fn demo_installers() -> Vec<CurlInstallerStatus> {
@@ -268,15 +354,16 @@ impl Harness {
     }
 
     fn scripted() -> (Self, Arc<ScriptedRunner>) {
+        Self::scripted_with(demo_providers())
+    }
+
+    fn scripted_with(providers: Vec<Box<dyn PackageProvider>>) -> (Self, Arc<ScriptedRunner>) {
         let runner = Arc::new(ScriptedRunner::new());
         let shared = SharedRunner(Arc::clone(&runner));
         let provider_runner: Arc<dyn CommandRunning> = Arc::new(shared.clone());
         let shell_runner: Arc<dyn CommandRunning> =
             Arc::new(AllowlistedShellRunner::new(CurlCatalog::commands(), shared));
-        (
-            Self::new(demo_providers(), provider_runner, shell_runner),
-            runner,
-        )
+        (Self::new(providers, provider_runner, shell_runner), runner)
     }
 
     fn snapshot(&self) -> Vec<Event> {
@@ -725,6 +812,148 @@ fn plan_covers_every_action_kind() {
     assert_eq!(title, "Quitar Magpie");
     let uninstall = CurlCatalog::plan_uninstall(&magpie).expect("plan de desinstalación");
     assert_eq!(commands[0].display, uninstall.display());
+}
+
+#[test]
+fn upgrade_all_executes_one_transaction_for_multiple_pacman_packages() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha", "beta", "gamma"],
+        true,
+    ))]);
+    harness.scan();
+
+    let action = Action::UpgradeAll {
+        provider: Some("pacman".to_owned()),
+    };
+    let events = harness.plan(80, action.clone());
+    assert_eq!(tags(&events), vec!["plan"]);
+    let (title, warning, commands) = plan_body(&events);
+    assert_eq!(title, "Actualizar Pacman (3 paquetes)");
+    assert_eq!(warning, None);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].argv, pacman_argv());
+    assert_eq!(commands[0].display, PACMAN_UPGRADE_DISPLAY);
+
+    runner.set(&pacman_argv(), Script::ok(""));
+    let events = harness.execute(
+        81,
+        action,
+        vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+        false,
+    );
+    let (succeeded, cancelled, summary) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+    assert_eq!(summary, "1/1 completados");
+    assert_eq!(runner.ran(), vec![pacman_argv()]);
+}
+
+#[test]
+fn upgrade_all_without_provider_counts_packages_in_one_transaction() {
+    let (harness, _) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha", "beta", "gamma"],
+        true,
+    ))]);
+    harness.scan();
+
+    let events = harness.plan(82, Action::UpgradeAll { provider: None });
+    assert_eq!(tags(&events), vec!["plan"]);
+    let (title, warning, commands) = plan_body(&events);
+    assert_eq!(title, "Actualizar todo (3 paquetes)");
+    assert_eq!(warning, None);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].display, PACMAN_UPGRADE_DISPLAY);
+}
+
+#[test]
+fn upgrade_all_combines_per_package_and_transactional_steps_in_order() {
+    let (harness, runner) = Harness::scripted_with(vec![
+        Box::new(provider_with_upgrades("homebrew", "Homebrew", &["jq"], false)),
+        Box::new(provider_with_upgrades(
+            "pacman",
+            "Pacman",
+            &["alpha", "beta", "gamma"],
+            true,
+        )),
+    ]);
+    harness.scan();
+
+    let action = Action::UpgradeAll { provider: None };
+    let events = harness.plan(90, action.clone());
+    assert_eq!(tags(&events), vec!["plan"]);
+    let (title, warning, commands) = plan_body(&events);
+    assert_eq!(title, "Actualizar todo (4 paquetes)");
+    assert_eq!(
+        warning.as_deref(),
+        Some("Si un paquete falla, se continúa con el siguiente.")
+    );
+    let displays: Vec<&str> = commands
+        .iter()
+        .map(|command| command.display.as_str())
+        .collect();
+    assert_eq!(
+        displays,
+        vec!["/mock/homebrew upgrade jq", PACMAN_UPGRADE_DISPLAY]
+    );
+
+    runner.set(&["/mock/homebrew", "upgrade", "jq"], Script::ok(""));
+    runner.set(&pacman_argv(), Script::ok(""));
+    let expected: Vec<String> = commands
+        .iter()
+        .map(|command| command.display.clone())
+        .collect();
+    let events = harness.execute(91, action, expected, false);
+    let (succeeded, cancelled, summary) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+    assert_eq!(summary, "2/2 completados");
+    assert_eq!(
+        runner.ran(),
+        vec![
+            vec![
+                "/mock/homebrew".to_owned(),
+                "upgrade".to_owned(),
+                "jq".to_owned(),
+            ],
+            pacman_argv(),
+        ]
+    );
+}
+
+#[test]
+fn pacman_rejects_individual_and_selected_upgrades_without_spawning() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha", "beta", "gamma"],
+        true,
+    ))]);
+    harness.scan();
+
+    let actions = [
+        upgrade_action("pacman", PackageKind::GlobalPackage, "alpha"),
+        upgrade_selected_action(&[("pacman", PackageKind::GlobalPackage, "alpha")]),
+    ];
+    for (index, action) in actions.into_iter().enumerate() {
+        let id = 100 + index as u64;
+        let events = harness.plan(id, action.clone());
+        assert_eq!(tags(&events), vec!["error"]);
+        assert_eq!(error_message(&events), PACMAN_UPGRADE_ERROR);
+
+        let events = harness.execute(
+            id + 10,
+            action,
+            vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+            false,
+        );
+        assert_eq!(tags(&events), vec!["error"]);
+        assert_eq!(error_message(&events), PACMAN_UPGRADE_ERROR);
+    }
+    assert!(runner.ran().is_empty(), "no se debe lanzar ningún proceso");
 }
 
 #[test]
