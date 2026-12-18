@@ -9,7 +9,8 @@ license.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 plist = { workspace = true }
-nix = { workspace = true }
+# `user` is what exposes `nix::unistd::Uid`, the safe root check used by `privileges`.
+nix = { workspace = true, features = ["user"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -39,6 +39,16 @@ impl ToolCommand {
         let mut argv = Vec::with_capacity(arguments.len() + 1);
         argv.push(binary.into());
         argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+        Self::from_argv(argv, summary, environment, allocate_pty)
+    }
+
+    /// Command from an argv that is already assembled, e.g. one with a `sudo -n` prefix.
+    pub fn from_argv(
+        argv: Vec<String>,
+        summary: impl Into<String>,
+        environment: BTreeMap<String, String>,
+        allocate_pty: bool,
+    ) -> PlannedCommand {
         let mut command = PlannedCommand::new(argv, summary)
             .with_env(environment)
             .with_pty(allocate_pty);

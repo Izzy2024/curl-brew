@@ -27,7 +27,8 @@ impl BinaryLocator {
     }
 
     /// Directories that package managers commonly live in but that a minimal login shell may
-    /// leave out of `PATH` (Homebrew, pnpm, cargo, deno, volta, nix…).
+    /// leave out of `PATH` (Homebrew, Linuxbrew, the native Linux distribution managers, pnpm,
+    /// cargo, deno, volta, nix…).
     pub fn extra_paths(home: &str) -> Vec<String> {
         vec![
             "/opt/homebrew/bin".to_owned(),
@@ -35,7 +36,15 @@ impl BinaryLocator {
             "/usr/local/bin".to_owned(),
             "/usr/bin".to_owned(),
             "/bin".to_owned(),
+            // Linux: Homebrew's alternate prefix, the sbin directories where the distribution
+            // package managers live, and pnpm's XDG store.
+            "/home/linuxbrew/.linuxbrew/bin".to_owned(),
+            "/home/linuxbrew/.linuxbrew/sbin".to_owned(),
+            "/usr/local/sbin".to_owned(),
+            "/usr/sbin".to_owned(),
+            "/sbin".to_owned(),
             format!("{home}/.local/bin"),
+            format!("{home}/.local/share/pnpm"),
             format!("{home}/.bun/bin"),
             format!("{home}/Library/pnpm"),
             format!("{home}/Library/pnpm/bin"),

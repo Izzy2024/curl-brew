@@ -1,0 +1,6 @@
+Listing...
+base-files/noble-updates 13ubuntu10.2 amd64 [upgradable from: 13ubuntu10.1]
+bash/noble-updates 5.2.21-2ubuntu4.1 amd64 [upgradable from: 5.2.21-2ubuntu4]
+curl/noble-updates 8.5.0-2ubuntu10.3 amd64 [upgradable from: 8.5.0-2ubuntu10.2]
+libc6-i386/noble-updates 2.39-0ubuntu8.4 amd64 [upgradable from: 2.39-0ubuntu8.3]
+libpython3.12t64/noble-updates 3.12.3-1ubuntu0.3 amd64 [upgradable from: 3.12.3-1ubuntu0.2]

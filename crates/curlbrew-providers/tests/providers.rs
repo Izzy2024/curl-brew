@@ -4,14 +4,15 @@
 //! approach of `LiveFormatTests.swift`.
 
 use curlbrew_core::{
-    CancelToken, CommandDefaults, CommandResult, CommandRunning, InstalledPackage, OperationEvent,
-    PackageKind, PackageProvider, PackageRef, PlannedCommand, ProviderAvailability,
-    ProviderFailure, ProviderId, Script, ScriptedRunner, StaticLocator,
+    BinaryLocator, CancelToken, CommandDefaults, CommandResult, CommandRunning, InstalledPackage,
+    OperationEvent, PackageKind, PackageProvider, PackageRef, PlannedCommand, ProviderAvailability,
+    ProviderFailure, ProviderId, ProcessCommandRunner, Script, ScriptedRunner, StaticLocator,
 };
 use curlbrew_providers::{
-    AllowlistedShellRunner, BunProvider, CargoProvider, CommandText, CurlCatalog, CurlPresence,
-    DependencyJSON, HomebrewJSON, HomebrewList, HomebrewProvider, JSUpgrades, NpmProvider,
-    RegistrySearch,
+    AllowlistedShellRunner, AptProvider, BunProvider, CargoProvider, CommandText, CurlCatalog,
+    CurlPresence, DependencyJSON, DnfProvider, FlatpakProvider, HomebrewJSON, HomebrewList,
+    HomebrewProvider, JSUpgrades, NpmProvider, PacmanProvider, ProviderCatalog, RegistrySearch,
+    default_shell,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -446,7 +447,11 @@ fn catalog_rejects_tampered_commands_and_allows_official_ones() {
         .find(|entry| entry.id == "nvm")
         .expect("nvm en el catálogo");
     let plan = CurlCatalog::plan(&official).expect("plan oficial de nvm");
-    assert_eq!(plan.argv, ["/bin/zsh", "-lc", official.command.as_str()]);
+    // El intérprete depende del SO: `zsh` en macOS, `bash`/`sh` en Linux.
+    assert_eq!(
+        plan.argv,
+        [default_shell(), "-lc", official.command.as_str()]
+    );
 
     let mut tampered = official.clone();
     tampered.command.push_str("; rm -rf /");
@@ -456,7 +461,7 @@ fn catalog_rejects_tampered_commands_and_allows_official_ones() {
     let shell = AllowlistedShellRunner::new(CurlCatalog::commands(), runner.clone());
     let rejected = shell.collect(&PlannedCommand::new(
         vec![
-            "/bin/zsh".to_owned(),
+            default_shell().to_owned(),
             "-lc".to_owned(),
             "echo pwn".to_owned(),
         ],
@@ -589,8 +594,11 @@ fn magpie_stays_on_its_official_install_and_uninstall_lines() {
 
     let install = CurlCatalog::plan(&magpie).expect("instalación oficial");
     let remove = CurlCatalog::plan_uninstall(&magpie).expect("desinstalación oficial");
-    assert_eq!(install.argv, ["/bin/zsh", "-lc", magpie.command.as_str()]);
-    assert_eq!(remove.argv, ["/bin/zsh", "-lc", uninstall.as_str()]);
+    assert_eq!(
+        install.argv,
+        [default_shell(), "-lc", magpie.command.as_str()]
+    );
+    assert_eq!(remove.argv, [default_shell(), "-lc", uninstall.as_str()]);
     let commands = CurlCatalog::commands();
     assert!(commands.contains(&magpie.command));
     assert!(commands.contains(&uninstall));
@@ -1580,6 +1588,1234 @@ fn catalog_keeps_expected_provider_order() {
             .collect::<Vec<_>>(),
         [
             ProviderId::homebrew(),
+            ProviderId::npm(),
+            ProviderId::pnpm(),
+            ProviderId::bun(),
+            ProviderId::cargo(),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ronda 2: core multiplataforma (`apt`, `dnf`, `pacman`, `flatpak`).
+// ---------------------------------------------------------------------------------------------
+
+/// `dpkg-query` format argument, byte-identical to the one the provider passes.
+fn dpkg_format() -> &'static str {
+    r"-f=${Package}\t${Version}\t${binary:Summary}\n"
+}
+
+/// `dnf repoquery` format argument.
+fn repoquery_format() -> &'static str {
+    r"%{name}\t%{evr}\t%{summary}\n"
+}
+
+/// `rpm -qa` format argument.
+fn rpm_format() -> &'static str {
+    r"%{NAME}\t%{VERSION}-%{RELEASE}\n"
+}
+
+/// Creates an executable file so `BinaryLocator` can find it for real.
+fn executable_in(directory: &Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = directory.join(name);
+    std::fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("escribir binario");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+}
+
+fn upgrade_names(upgrades: &[curlbrew_core::PackageUpgrade]) -> Vec<&str> {
+    upgrades
+        .iter()
+        .map(|upgrade| upgrade.name.as_str())
+        .collect()
+}
+
+fn remote_names(packages: &[curlbrew_core::RemotePackage]) -> Vec<&str> {
+    packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect()
+}
+
+/// Runner that records every [`PlannedCommand`] it is asked to run, so a test can assert on the
+/// environment and PTY flags instead of only on argv.
+#[derive(Clone, Default)]
+struct Recorder(Arc<std::sync::Mutex<Vec<PlannedCommand>>>);
+
+impl Recorder {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn commands(&self) -> Vec<PlannedCommand> {
+        self.0.lock().expect("recorder").clone()
+    }
+}
+
+impl CommandRunning for Recorder {
+    fn run_streaming(
+        &self,
+        command: &PlannedCommand,
+        _cancel: &CancelToken,
+        on_event: &mut dyn FnMut(OperationEvent),
+    ) {
+        self.0.lock().expect("recorder").push(command.clone());
+        on_event(OperationEvent::Started);
+        on_event(OperationEvent::Finished(0));
+    }
+}
+
+fn apt_locator() -> StaticLocator {
+    locator(&[
+        ("apt", "/usr/bin/apt"),
+        ("apt-cache", "/usr/bin/apt-cache"),
+        ("apt-mark", "/usr/bin/apt-mark"),
+        ("dpkg-query", "/usr/bin/dpkg-query"),
+        ("sudo", "/usr/bin/sudo"),
+    ])
+}
+
+#[test]
+fn apt_lists_manually_installed_packages_and_skips_multiarch_names() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["apt-mark", "showmanual"],
+        Script::ok("apt\nbash\ngit\nhtop\npython3\nvim\nzlib1g\n"),
+    );
+    runner.set(
+        &["dpkg-query", "-W", dpkg_format()],
+        Script::ok(fixture("linux-dpkg-query.txt")),
+    );
+    let provider = AptProvider::with_privileges(apt_locator(), runner.clone(), false);
+
+    let packages = provider.installed().expect("inventario de APT");
+    assert_eq!(
+        names(&packages),
+        ["apt", "bash", "git", "htop", "python3", "vim", "zlib1g"]
+    );
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::SystemPackage)
+    );
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.provider == ProviderId::apt())
+    );
+    // `apt-mark showmanual` filtra las dependencias automáticas.
+    assert!(!names(&packages).contains(&"coreutils"));
+    // `libc6:amd64` y `libc6:i386` no pasan la validación de nombres: no hay fila `libc6`.
+    assert!(!names(&packages).contains(&"libc6"));
+    // Dos versiones instaladas de `python3`: gana la mayor.
+    let python = packages
+        .iter()
+        .find(|package| package.name == "python3")
+        .expect("python3");
+    assert_eq!(python.version, "3.12.3-0ubuntu2");
+    let bash = packages
+        .iter()
+        .find(|package| package.name == "bash")
+        .expect("bash");
+    assert_eq!(bash.summary, "GNU Bourne-Again SHell");
+}
+
+#[test]
+fn apt_without_apt_mark_falls_back_to_the_full_dpkg_listing() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dpkg-query", "-W", dpkg_format()],
+        Script::ok("bash\t5.2.21-2ubuntu4\tGNU Bourne-Again SHell\ncoreutils\t9.4-3ubuntu6\tutilidades\n"),
+    );
+    let provider = AptProvider::with_privileges(
+        locator(&[
+            ("apt", "/usr/bin/apt"),
+            ("dpkg-query", "/usr/bin/dpkg-query"),
+        ]),
+        runner.clone(),
+        false,
+    );
+
+    let packages = provider.installed().expect("inventario sin apt-mark");
+    assert_eq!(names(&packages), ["bash", "coreutils"]);
+    assert!(
+        !runner
+            .ran()
+            .iter()
+            .any(|argv| argv.first().is_some_and(|first| first == "/usr/bin/apt-mark"))
+    );
+}
+
+#[test]
+fn apt_without_dpkg_query_reports_the_missing_binary() {
+    let provider = AptProvider::with_privileges(
+        locator(&[("apt", "/usr/bin/apt")]),
+        SharedRunner::new(),
+        false,
+    );
+    let failure = provider.installed().expect_err("sin dpkg-query");
+    assert_eq!(failure.provider, ProviderId::apt());
+    assert!(failure.message.contains("dpkg-query"));
+}
+
+#[test]
+fn apt_upgrades_parse_the_listing_and_ignore_its_banner() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["apt", "list", "--upgradable"],
+        Script::ok(fixture("linux-apt-upgradable.txt")),
+    );
+    let provider = AptProvider::with_privileges(apt_locator(), runner, false);
+
+    let upgrades = provider.upgrades().expect("actualizaciones de APT");
+    assert_eq!(
+        upgrade_names(&upgrades),
+        ["base-files", "bash", "curl", "libc6-i386", "libpython3.12t64"]
+    );
+    assert_eq!(upgrades[0].installed_version, "13ubuntu10.1");
+    assert_eq!(upgrades[0].available_version, "13ubuntu10.2");
+    assert_eq!(upgrades[0].kind, PackageKind::SystemPackage);
+    assert!(!upgrades[0].pinned);
+}
+
+#[test]
+fn apt_plans_elevate_with_sudo_n_unless_root() {
+    let user = AptProvider::with_privileges(apt_locator(), SharedRunner::new(), false);
+    let htop = InstalledPackage::new("htop", "3.3.0", ProviderId::apt(), PackageKind::SystemPackage);
+
+    let install = user
+        .plan_install(&PackageRef::new("htop", PackageKind::SystemPackage))
+        .expect("plan de instalación");
+    assert_eq!(
+        install.argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/apt",
+            "install",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert!(install.allocate_pty, "la transacción corre en PTY");
+
+    assert_eq!(
+        user.plan_upgrade(Some(&htop)).expect("actualizar uno").argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/apt",
+            "install",
+            "--only-upgrade",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert_eq!(
+        user.plan_upgrade(None).expect("actualizar todo").argv,
+        ["/usr/bin/sudo", "-n", "/usr/bin/apt", "upgrade", "-y"]
+    );
+    assert_eq!(
+        user.plan_uninstall(&htop).expect("desinstalar").argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/apt",
+            "remove",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert!(
+        user.plan_install(&PackageRef::new("--force", PackageKind::SystemPackage))
+            .is_none()
+    );
+
+    // Sin `sudo` no hay plan: mejor no ofrecer la acción que quedarse esperando una contraseña.
+    let without_sudo = AptProvider::with_privileges(
+        locator(&[("apt", "/usr/bin/apt")]),
+        SharedRunner::new(),
+        false,
+    );
+    assert!(
+        without_sudo
+            .plan_install(&PackageRef::new("htop", PackageKind::SystemPackage))
+            .is_none()
+    );
+
+    // Como root no se usa `sudo` en absoluto.
+    let root = AptProvider::with_privileges(
+        locator(&[("apt", "/usr/bin/apt")]),
+        SharedRunner::new(),
+        true,
+    );
+    assert_eq!(
+        root.plan_install(&PackageRef::new("htop", PackageKind::SystemPackage))
+            .expect("plan como root")
+            .argv,
+        ["/usr/bin/apt", "install", "-y", "--", "htop"]
+    );
+}
+
+#[test]
+fn apt_batch_upgrade_is_a_single_transaction() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["apt", "list", "--upgradable"],
+        Script::ok(fixture("linux-apt-upgradable.txt")),
+    );
+    let provider = AptProvider::with_privileges(apt_locator(), runner, false);
+    let upgrades = provider.upgrades().expect("actualizaciones");
+    let packages: Vec<InstalledPackage> = upgrades
+        .iter()
+        .map(|upgrade| {
+            InstalledPackage::new(
+                upgrade.name.clone(),
+                upgrade.installed_version.clone(),
+                ProviderId::apt(),
+                PackageKind::SystemPackage,
+            )
+        })
+        .collect();
+
+    let commands = provider.plan_upgrade_commands(&packages);
+    assert_eq!(commands.len(), 1, "una sola transacción atómica");
+    assert_eq!(
+        commands[0].argv,
+        ["/usr/bin/sudo", "-n", "/usr/bin/apt", "upgrade", "-y"]
+    );
+    assert!(provider.plan_upgrade_commands(&[]).is_empty());
+}
+
+#[test]
+fn apt_search_and_details_parse_apt_cache_output() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["apt-cache", "search", "--", "vim"],
+        Script::ok("vim - Vi IMproved - enhanced vi editor\nvim-tiny - compact version\n"),
+    );
+    runner.set(
+        &["apt-cache", "show", "--", "vim"],
+        Script::ok(
+            "Package: vim\nVersion: 2:9.1.0016-1ubuntu7.5\nHomepage: https://www.vim.org/\n\
+             Depends: vim-common (= 2:9.1.0016-1ubuntu7.5), vim-runtime (= 2:9.1.0016), libc6 (>= 2.34) | libc6.1, libtinfo6\n\
+             Description-en: Vi IMproved - enhanced vi editor\n Vim is a text editor.\n\n\
+             Package: vim-tiny\nVersion: 2:9.1.0016-1ubuntu7.5\nHomepage: file:///etc/passwd\n\
+             Description-en: compact version\n",
+        ),
+    );
+    runner.set(
+        &["apt-cache", "show", "--", "vim-tiny"],
+        Script::ok(
+            "Package: vim-tiny\nVersion: 2:9.1.0016-1ubuntu7.5\nHomepage: file:///etc/passwd\n\
+             Description-en: compact version\n",
+        ),
+    );
+    let provider = AptProvider::with_privileges(apt_locator(), runner, false);
+
+    let found = provider.search("vim").expect("búsqueda");
+    assert_eq!(remote_names(&found), ["vim", "vim-tiny"]);
+    assert_eq!(found[0].summary, "Vi IMproved - enhanced vi editor");
+    assert_eq!(found[0].kind, PackageKind::SystemPackage);
+
+    let vim = InstalledPackage::new("vim", "2:9.1", ProviderId::apt(), PackageKind::SystemPackage);
+    let details = provider.details(&vim).expect("ficha");
+    assert_eq!(
+        details.summary,
+        "Vi IMproved - enhanced vi editor Vim is a text editor."
+    );
+    assert_eq!(details.homepage.as_deref(), Some("https://www.vim.org/"));
+    assert_eq!(
+        details.dependencies,
+        ["vim-common", "vim-runtime", "libc6", "libtinfo6"]
+    );
+
+    // Una URL que no es http(s) nunca llega a la UI.
+    let tiny = InstalledPackage::new(
+        "vim-tiny",
+        "2:9.1",
+        ProviderId::apt(),
+        PackageKind::SystemPackage,
+    );
+    assert_eq!(provider.details(&tiny).expect("ficha").homepage, None);
+}
+
+#[test]
+fn apt_search_is_capped_at_fifty_rows() {
+    let runner = SharedRunner::new();
+    let output: String = (0..80)
+        .map(|index| format!("paquete{index} - descripción {index}\n"))
+        .collect();
+    runner.set(&["apt-cache", "search", "--", "paquete"], Script::ok(output));
+    let provider = AptProvider::with_privileges(apt_locator(), runner, false);
+
+    assert_eq!(provider.search("paquete").expect("búsqueda").len(), 50);
+}
+
+#[test]
+fn dnf_lists_user_installed_packages_collapsing_kernel_core() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dnf", "repoquery", "--userinstalled", "--qf", repoquery_format()],
+        Script::ok(fixture("linux-dnf-userinstalled.txt")),
+    );
+    let provider = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        runner,
+        false,
+    );
+
+    let packages = provider.installed().expect("inventario de DNF");
+    assert_eq!(
+        names(&packages),
+        [
+            "curl",
+            "dnf",
+            "git",
+            "kernel-core",
+            "python3",
+            "vim-enhanced",
+            "zlib-ng-compat"
+        ]
+    );
+    let kernel = packages
+        .iter()
+        .find(|package| package.name == "kernel-core")
+        .expect("kernel-core");
+    assert_eq!(kernel.version, "6.11.4-301.fc41");
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::SystemPackage)
+    );
+}
+
+#[test]
+fn dnf_check_update_zero_means_no_updates() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dnf", "check-update", "-q"],
+        Script::ok("").with_exit_code(0),
+    );
+    let provider = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        runner,
+        false,
+    );
+
+    assert!(provider.upgrades().expect("sin actualizaciones").is_empty());
+}
+
+#[test]
+fn dnf_check_update_hundred_parses_updates_with_installed_versions() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dnf", "check-update", "-q"],
+        Script::ok(fixture("linux-dnf-check-update.txt")).with_exit_code(100),
+    );
+    runner.set(
+        &["rpm", "-qa", "--qf", rpm_format()],
+        Script::ok(
+            "curl\t8.9.1-2.fc41\ndnf\t4.21.1-2.fc41\nkernel\t6.11.4-301.fc41\n\
+             vim-enhanced\t9.1.815-1.fc41\nvim-minimal\t9.1.815-1.fc41\n",
+        ),
+    );
+    let provider = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        runner,
+        false,
+    );
+
+    let upgrades = provider.upgrades().expect("actualizaciones de DNF");
+    assert_eq!(
+        upgrade_names(&upgrades),
+        ["curl", "dnf", "kernel", "vim-enhanced", "vim-minimal"]
+    );
+    assert_eq!(upgrades[0].installed_version, "8.9.1-2.fc41");
+    assert_eq!(upgrades[0].available_version, "8.9.1-3.fc41");
+    assert_eq!(upgrades[2].installed_version, "6.11.4-301.fc41");
+    assert_eq!(upgrades[2].available_version, "6.11.5-300.fc41");
+}
+
+#[test]
+fn dnf_check_update_any_other_exit_code_is_a_failure() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dnf", "check-update", "-q"],
+        Script::ok("").with_exit_code(1).with_stderr("Error: no space left"),
+    );
+    let provider = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        runner,
+        false,
+    );
+
+    let failure = provider.upgrades().expect_err("fallo real");
+    assert_eq!(failure.provider, ProviderId::dnf());
+    assert_eq!(failure.message, "Error: no space left");
+}
+
+#[test]
+fn dnf_plans_elevate_with_sudo_n_unless_root() {
+    let user = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("sudo", "/usr/bin/sudo")]),
+        SharedRunner::new(),
+        false,
+    );
+    let htop = InstalledPackage::new("htop", "3.3.0", ProviderId::dnf(), PackageKind::SystemPackage);
+
+    assert_eq!(
+        user.plan_install(&PackageRef::new("htop", PackageKind::SystemPackage))
+            .expect("instalar")
+            .argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/dnf",
+            "install",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert_eq!(
+        user.plan_upgrade(Some(&htop)).expect("actualizar uno").argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/dnf",
+            "upgrade",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert_eq!(
+        user.plan_upgrade(None).expect("actualizar todo").argv,
+        ["/usr/bin/sudo", "-n", "/usr/bin/dnf", "upgrade", "-y"]
+    );
+    assert_eq!(
+        user.plan_uninstall(&htop).expect("desinstalar").argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/dnf",
+            "remove",
+            "-y",
+            "--",
+            "htop"
+        ]
+    );
+    assert_eq!(
+        user.plan_upgrade_commands(std::slice::from_ref(&htop)).len(),
+        1,
+        "una sola transacción"
+    );
+    assert!(user.plan_upgrade_commands(&[]).is_empty());
+
+    let root = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf")]),
+        SharedRunner::new(),
+        true,
+    );
+    assert_eq!(
+        root.plan_install(&PackageRef::new("htop", PackageKind::SystemPackage))
+            .expect("plan como root")
+            .argv,
+        ["/usr/bin/dnf", "install", "-y", "--", "htop"]
+    );
+}
+
+#[test]
+fn dnf_search_and_details_read_dnf_and_rpm() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["dnf", "search", "-q", "--", "vim"],
+        Script::ok(
+            "Last metadata expiration check: 0:01:12 ago on Tue 10 Dec 2024.\n\
+             vim.x86_64 : The VIM editor (vi clone) without GUI\n\
+             vim-enhanced.x86_64 : A version of the VIM editor\n",
+        ),
+    );
+    runner.set(
+        &["rpm", "-qi", "--", "vim"],
+        Script::ok(
+            "Name        : vim\nVersion     : 9.1.815\nSummary     : The VIM editor (vi clone) without GUI\n\
+             URL         : https://www.vim.org/\n",
+        ),
+    );
+    runner.set(
+        &["rpm", "-qi", "--", "vim-enhanced"],
+        Script::ok("Name        : vim-enhanced\nSummary     : A version of the VIM editor\nURL         : ftp://vim.org/\n"),
+    );
+    let provider = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        runner,
+        false,
+    );
+
+    let found = provider.search("vim").expect("búsqueda");
+    assert_eq!(remote_names(&found), ["vim", "vim-enhanced"]);
+    assert_eq!(found[0].summary, "The VIM editor (vi clone) without GUI");
+
+    let vim = InstalledPackage::new("vim", "9.1.815", ProviderId::dnf(), PackageKind::SystemPackage);
+    let details = provider.details(&vim).expect("ficha");
+    assert_eq!(details.summary, "The VIM editor (vi clone) without GUI");
+    assert_eq!(details.homepage.as_deref(), Some("https://www.vim.org/"));
+
+    let enhanced = InstalledPackage::new(
+        "vim-enhanced",
+        "9.1.815",
+        ProviderId::dnf(),
+        PackageKind::SystemPackage,
+    );
+    assert_eq!(provider.details(&enhanced).expect("ficha").homepage, None);
+}
+
+#[test]
+fn pacman_lists_explicitly_installed_packages() {
+    let runner = SharedRunner::new();
+    runner.set(&["pacman", "-Qe"], Script::ok(fixture("linux-pacman-qe.txt")));
+    let provider = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        runner,
+        false,
+    );
+
+    let packages = provider.installed().expect("inventario de Pacman");
+    assert_eq!(
+        names(&packages),
+        ["base", "firefox", "git", "neovim", "pacman", "python", "zlib"]
+    );
+    assert_eq!(packages[6].version, "1:1.3.1-2");
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::SystemPackage)
+    );
+}
+
+#[test]
+fn pacman_upgrades_prefer_checkupdates_and_treat_empty_exit_as_up_to_date() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["checkupdates"],
+        Script::ok(fixture("linux-pacman-checkupdates.txt")),
+    );
+    let provider = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman"), ("checkupdates", "/usr/bin/checkupdates")]),
+        runner.clone(),
+        false,
+    );
+
+    let upgrades = provider.upgrades().expect("actualizaciones");
+    assert_eq!(upgrade_names(&upgrades), ["firefox", "git", "python"]);
+    assert_eq!(upgrades[0].installed_version, "132.0.1-1");
+    assert_eq!(upgrades[0].available_version, "132.0.2-1");
+    assert!(runner.ran()[0].first().is_some_and(|first| first.ends_with("checkupdates")));
+
+    // `checkupdates` sale con 2 sin decir nada cuando no hay nada que actualizar.
+    let quiet = SharedRunner::new();
+    quiet.set(&["checkupdates"], Script::ok("").with_exit_code(2));
+    let fresh = PacmanProvider::with_privileges(
+        locator(&[("checkupdates", "/usr/bin/checkupdates")]),
+        quiet,
+        false,
+    );
+    assert!(fresh.upgrades().expect("al día").is_empty());
+}
+
+#[test]
+fn pacman_upgrades_fall_back_to_pacman_qu() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["pacman", "-Qu"],
+        Script::ok("firefox 132.0.1-1 -> 132.0.2-1\n"),
+    );
+    let provider = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        runner.clone(),
+        false,
+    );
+
+    assert_eq!(
+        upgrade_names(&provider.upgrades().expect("actualizaciones")),
+        ["firefox"]
+    );
+
+    // `pacman -Qu` sale con 1 y no imprime nada cuando no hay actualizaciones.
+    let quiet = SharedRunner::new();
+    quiet.set(&["pacman", "-Qu"], Script::ok("").with_exit_code(1));
+    let fresh = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        quiet,
+        false,
+    );
+    assert!(fresh.upgrades().expect("al día").is_empty());
+}
+
+#[test]
+fn pacman_refuses_partial_upgrades() {
+    let user = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman"), ("sudo", "/usr/bin/sudo")]),
+        SharedRunner::new(),
+        false,
+    );
+    let firefox = InstalledPackage::new(
+        "firefox",
+        "132.0.1-1",
+        ProviderId::pacman(),
+        PackageKind::SystemPackage,
+    );
+
+    // Regla de seguridad Arch: nunca `pacman -S <uno>` sobre un sistema a medias.
+    assert!(user.plan_upgrade(Some(&firefox)).is_none());
+    assert_eq!(
+        user.plan_upgrade(None).expect("sistema completo").argv,
+        ["/usr/bin/sudo", "-n", "/usr/bin/pacman", "-Syu", "--noconfirm"]
+    );
+    let batch = user.plan_upgrade_commands(std::slice::from_ref(&firefox));
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        batch[0].argv,
+        ["/usr/bin/sudo", "-n", "/usr/bin/pacman", "-Syu", "--noconfirm"]
+    );
+    assert!(user.plan_upgrade_commands(&[]).is_empty());
+
+    assert_eq!(
+        user.plan_install(&PackageRef::new("firefox", PackageKind::SystemPackage))
+            .expect("instalar")
+            .argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/pacman",
+            "-S",
+            "--noconfirm",
+            "--",
+            "firefox"
+        ]
+    );
+    assert_eq!(
+        user.plan_uninstall(&firefox).expect("desinstalar").argv,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/pacman",
+            "-R",
+            "--noconfirm",
+            "--",
+            "firefox"
+        ]
+    );
+
+    let root = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        SharedRunner::new(),
+        true,
+    );
+    assert_eq!(
+        root.plan_upgrade(None).expect("plan como root").argv,
+        ["/usr/bin/pacman", "-Syu", "--noconfirm"]
+    );
+}
+
+#[test]
+fn pacman_search_and_details_parse_the_query_output() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["pacman", "-Ss", "--", "vim"],
+        Script::ok(
+            "extra/gvim 9.1.0866-1\n    vi Improved with GTK version of gvim\n\
+             extra/vim 9.1.0866-1\n    Vi Improved, a highly configurable, improved version of the vi text editor\n\
+             core/vim-runtime 9.1.0866-1\n    Vi Improved runtime files\n",
+        ),
+    );
+    runner.set(
+        &["pacman", "-Qi", "--", "vim"],
+        Script::ok(
+            "Name            : vim\nVersion         : 9.1.0866-1\n\
+             Description     : Vi Improved, a highly configurable, improved version of the vi text editor\n\
+             Architecture    : x86_64\nURL             : https://www.vim.org/\n\
+             Depends On      : gpm  libffi  libnsl  libtinfo.so=6-64\nInstalled Size  : 3.56 MiB\n",
+        ),
+    );
+    runner.set(
+        &["pacman", "-Qi", "--", "base"],
+        Script::ok("Name            : base\nDescription     : Base group\nDepends On      : None\n"),
+    );
+    let provider = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        runner,
+        false,
+    );
+
+    let found = provider.search("vim").expect("búsqueda");
+    assert_eq!(remote_names(&found), ["gvim", "vim", "vim-runtime"]);
+    assert_eq!(found[1].version, "9.1.0866-1");
+    assert!(found[1].summary.starts_with("Vi Improved"));
+
+    let vim = InstalledPackage::new(
+        "vim",
+        "9.1.0866-1",
+        ProviderId::pacman(),
+        PackageKind::SystemPackage,
+    );
+    let details = provider.details(&vim).expect("ficha");
+    assert_eq!(
+        details.summary,
+        "Vi Improved, a highly configurable, improved version of the vi text editor"
+    );
+    assert_eq!(details.homepage.as_deref(), Some("https://www.vim.org/"));
+    // `Installed Size` no se cuela en las dependencias.
+    assert_eq!(details.dependencies, ["gpm", "libffi", "libnsl"]);
+
+    // `None` significa "sin dependencias", no un paquete llamado None.
+    let base = InstalledPackage::new(
+        "base",
+        "3-2",
+        ProviderId::pacman(),
+        PackageKind::SystemPackage,
+    );
+    assert!(provider.details(&base).expect("ficha").dependencies.is_empty());
+}
+
+#[test]
+fn flatpak_lists_applications_with_their_installation() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &[
+            "flatpak",
+            "list",
+            "--app",
+            "--columns",
+            "application,version,description,installation",
+        ],
+        Script::ok(fixture("linux-flatpak-list.txt")),
+    );
+    let provider = FlatpakProvider::new(locator(&[("flatpak", "/usr/bin/flatpak")]), runner);
+
+    let packages = provider.installed().expect("inventario de Flatpak");
+    assert_eq!(
+        names(&packages),
+        [
+            "com.spotify.Client",
+            "md.obsidian.Obsidian",
+            "org.mozilla.firefox",
+            "org.remmina.Remmina"
+        ]
+    );
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::Flatpak)
+    );
+    assert_eq!(packages[2].location.as_deref(), Some("user"));
+    assert_eq!(packages[3].location.as_deref(), Some("system"));
+    assert_eq!(packages[2].summary, "Firefox web browser");
+    assert_eq!(packages[2].version, "135.0");
+}
+
+#[test]
+fn flatpak_upgrades_cross_remote_ls_with_the_installed_versions() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &[
+            "flatpak",
+            "list",
+            "--app",
+            "--columns",
+            "application,version,description,installation",
+        ],
+        Script::ok(fixture("linux-flatpak-list.txt")),
+    );
+    runner.set(
+        &[
+            "flatpak",
+            "remote-ls",
+            "--updates",
+            "--app",
+            "--columns",
+            "application,version",
+        ],
+        Script::ok(
+            "md.obsidian.Obsidian\t1.7.7\norg.mozilla.firefox\t136.0\norg.remmina.Remmina\t1.4.38\n",
+        ),
+    );
+    let provider = FlatpakProvider::new(locator(&[("flatpak", "/usr/bin/flatpak")]), runner);
+
+    let upgrades = provider.upgrades().expect("actualizaciones");
+    // obsidian ya está en 1.7.7: no es una actualización.
+    assert_eq!(
+        upgrade_names(&upgrades),
+        ["org.mozilla.firefox", "org.remmina.Remmina"]
+    );
+    assert_eq!(upgrades[0].installed_version, "135.0");
+    assert_eq!(upgrades[0].available_version, "136.0");
+    assert_eq!(upgrades[0].kind, PackageKind::Flatpak);
+}
+
+#[test]
+fn flatpak_plans_never_use_sudo_and_follow_the_installation() {
+    let provider =
+        FlatpakProvider::new(locator(&[("flatpak", "/usr/bin/flatpak")]), SharedRunner::new());
+    let user = InstalledPackage::new(
+        "org.mozilla.firefox",
+        "135.0",
+        ProviderId::flatpak(),
+        PackageKind::Flatpak,
+    )
+    .with_location(Some("user".to_owned()));
+    let system = InstalledPackage::new(
+        "org.remmina.Remmina",
+        "1.4.37",
+        ProviderId::flatpak(),
+        PackageKind::Flatpak,
+    )
+    .with_location(Some("system".to_owned()));
+
+    let install = provider
+        .plan_install(&PackageRef::new("org.mozilla.firefox", PackageKind::Flatpak))
+        .expect("instalar");
+    assert_eq!(
+        install.argv,
+        [
+            "/usr/bin/flatpak",
+            "install",
+            "--user",
+            "-y",
+            "flathub",
+            "org.mozilla.firefox"
+        ]
+    );
+    assert!(install.allocate_pty);
+    assert!(
+        !install.argv.iter().any(|argument| argument == "sudo"),
+        "flatpak pide polkit, no sudo"
+    );
+
+    assert_eq!(
+        provider.plan_upgrade(Some(&user)).expect("actualizar").argv,
+        ["/usr/bin/flatpak", "update", "--user", "-y", "org.mozilla.firefox"]
+    );
+    assert_eq!(
+        provider
+            .plan_upgrade(Some(&system))
+            .expect("actualizar sistema")
+            .argv,
+        ["/usr/bin/flatpak", "update", "-y", "org.remmina.Remmina"]
+    );
+    assert_eq!(
+        provider.plan_upgrade(None).expect("todo").argv,
+        ["/usr/bin/flatpak", "update", "-y"]
+    );
+    assert_eq!(
+        provider.plan_uninstall(&user).expect("desinstalar").argv,
+        [
+            "/usr/bin/flatpak",
+            "uninstall",
+            "--user",
+            "-y",
+            "org.mozilla.firefox"
+        ]
+    );
+    assert_eq!(
+        provider.plan_uninstall(&system).expect("desinstalar").argv,
+        ["/usr/bin/flatpak", "uninstall", "-y", "org.remmina.Remmina"]
+    );
+    assert_eq!(
+        provider.plan_upgrade_commands(std::slice::from_ref(&user)).len(),
+        1
+    );
+    assert!(provider.plan_upgrade_commands(&[]).is_empty());
+}
+
+#[test]
+fn flatpak_search_and_details_parse_flatpak_output() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &[
+            "flatpak",
+            "search",
+            "--columns",
+            "application,version,description",
+            "firefox",
+        ],
+        Script::ok("org.mozilla.firefox\t136.0\tFirefox web browser\n"),
+    );
+    runner.set(
+        &["flatpak", "info", "org.mozilla.firefox"],
+        Script::ok(
+            "Ref: app/org.mozilla.firefox/x86_64/stable\nID: org.mozilla.firefox\n\
+             Branch: stable\nVersion: 135.0\nLicense: MPL-2.0\nOrigin: flathub\n\
+             Installation: user\nInstalled Size: 268.4 MB\n\n    \
+             Firefox is a popular open source web browser.\n",
+        ),
+    );
+    let provider = FlatpakProvider::new(locator(&[("flatpak", "/usr/bin/flatpak")]), runner);
+
+    let found = provider.search("firefox").expect("búsqueda");
+    assert_eq!(remote_names(&found), ["org.mozilla.firefox"]);
+    assert_eq!(found[0].summary, "Firefox web browser");
+
+    // `--columns` no admite `--`, así que una consulta que empieza por `-` se rechaza.
+    assert!(provider.search("-v firefox").is_err());
+
+    let firefox = InstalledPackage::new(
+        "org.mozilla.firefox",
+        "135.0",
+        ProviderId::flatpak(),
+        PackageKind::Flatpak,
+    );
+    let details = provider.details(&firefox).expect("ficha");
+    assert_eq!(
+        details.summary,
+        "Firefox is a popular open source web browser."
+    );
+    assert_eq!(details.location.as_deref(), Some("user"));
+}
+
+#[test]
+fn every_linux_read_runs_under_the_c_locale() {
+    let recorder = Recorder::new();
+    let apt = AptProvider::with_privileges(apt_locator(), recorder.clone(), false);
+    let dnf = DnfProvider::with_privileges(
+        locator(&[("dnf", "/usr/bin/dnf"), ("rpm", "/usr/bin/rpm")]),
+        recorder.clone(),
+        false,
+    );
+    let pacman = PacmanProvider::with_privileges(
+        locator(&[("pacman", "/usr/bin/pacman")]),
+        recorder.clone(),
+        false,
+    );
+    let flatpak = FlatpakProvider::new(
+        locator(&[("flatpak", "/usr/bin/flatpak")]),
+        recorder.clone(),
+    );
+
+    for provider in [
+        &apt as &dyn PackageProvider,
+        &dnf as &dyn PackageProvider,
+        &pacman as &dyn PackageProvider,
+        &flatpak as &dyn PackageProvider,
+    ] {
+        let _ = provider.installed();
+        let _ = provider.upgrades();
+        let _ = provider.search("vim");
+    }
+
+    let commands = recorder.commands();
+    assert!(!commands.is_empty(), "se registraron lecturas");
+    for command in commands {
+        assert_eq!(
+            command.environment.get("LC_ALL").map(String::as_str),
+            Some("C"),
+            "sin LC_ALL en {command:?}"
+        );
+        assert_eq!(
+            command.environment.get("LANG").map(String::as_str),
+            Some("C"),
+            "sin LANG en {command:?}"
+        );
+        assert!(
+            !command.allocate_pty,
+            "una lectura no abre PTY: {command:?}"
+        );
+        assert!(
+            !command.argv.iter().any(|argument| argument == "-c"
+                || argument == "-lc"),
+            "ninguna lectura pasa por un shell: {command:?}"
+        );
+    }
+}
+
+#[test]
+fn homebrew_without_casks_only_reads_formulae() {
+    let runner = SharedRunner::new();
+    runner.set(&["brew", "--version"], Script::ok("Homebrew 4.4.0\n"));
+    runner.set(
+        &["brew", "list", "--formula", "--versions"],
+        Script::ok("wget 1.25.0\n"),
+    );
+    runner.set(
+        &["brew", "search", "--formula", "--", "wget"],
+        Script::ok("wget\nwget2\n"),
+    );
+    let provider = HomebrewProvider::with_casks(
+        locator(&[("brew", "/home/linuxbrew/.linuxbrew/bin/brew")]),
+        runner.clone(),
+        false,
+    );
+
+    let packages = provider.installed().expect("solo fórmulas");
+    assert_eq!(names(&packages), ["wget"]);
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::Formula)
+    );
+
+    let found = provider.search("wget").expect("búsqueda de fórmulas");
+    assert_eq!(remote_names(&found), ["wget", "wget2"]);
+    assert!(
+        found
+            .iter()
+            .all(|package| package.kind == PackageKind::Formula)
+    );
+
+    // Linuxbrew no tiene casks: ni se listan ni se planifican.
+    assert!(
+        !runner
+            .ran()
+            .iter()
+            .any(|argv| argv.iter().any(|argument| argument == "--cask"))
+    );
+    assert!(
+        provider
+            .plan_install(&PackageRef::new("firefox", PackageKind::Cask))
+            .is_none()
+    );
+    assert!(
+        provider
+            .plan_install(&PackageRef::new("wget", PackageKind::Formula))
+            .is_some()
+    );
+}
+
+#[test]
+fn allowlisted_shell_runner_accepts_bash_lc_and_rejects_a_tampered_script() {
+    let official = CurlCatalog::entries()
+        .into_iter()
+        .find(|entry| entry.id == "rustup")
+        .expect("rustup en el catálogo");
+    let runner = SharedRunner::new();
+    runner.set(&["/bin/bash", "-lc", official.command.as_str()], Script::ok(""));
+    let shell = AllowlistedShellRunner::new(CurlCatalog::commands(), runner.clone());
+
+    let accepted = shell.collect(&PlannedCommand::new(
+        vec![
+            "/bin/bash".to_owned(),
+            "-lc".to_owned(),
+            official.command.clone(),
+        ],
+        "instalar rustup",
+    ));
+    assert_eq!(accepted.failure, None);
+    assert_eq!(runner.ran().len(), 1);
+
+    // El mismo script adulterado nunca llega al intérprete.
+    let tampered = shell.collect(&PlannedCommand::new(
+        vec![
+            "/bin/bash".to_owned(),
+            "-lc".to_owned(),
+            format!("{}; rm -rf /", official.command),
+        ],
+        "instalar rustup",
+    ));
+    assert_eq!(
+        tampered.failure,
+        Some(AllowlistedShellRunner::<SharedRunner>::REJECTED.to_owned())
+    );
+
+    // Tampoco otro intérprete, otro flag ni un argv con argumentos de más.
+    for argv in [
+        vec!["/bin/dash".to_owned(), "-lc".to_owned(), official.command.clone()],
+        vec!["/bin/bash".to_owned(), "-c".to_owned(), official.command.clone()],
+        vec![
+            "/bin/bash".to_owned(),
+            "-lc".to_owned(),
+            official.command.clone(),
+            "extra".to_owned(),
+        ],
+    ] {
+        let rejected = shell.collect(&PlannedCommand::new(argv, "no"));
+        assert_eq!(
+            rejected.failure,
+            Some(AllowlistedShellRunner::<SharedRunner>::REJECTED.to_owned())
+        );
+    }
+    assert_eq!(runner.ran().len(), 1, "solo corrió el comando legítimo");
+}
+
+/// `default_shell` sólo puede devolver un intérprete de la lista blanca y en Linux, `bash` o `sh`.
+#[test]
+fn default_shell_is_a_supported_login_shell() {
+    let shell = default_shell();
+    assert!(matches!(shell, "/bin/zsh" | "/bin/bash" | "/bin/sh"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(shell, "/bin/zsh");
+    } else if Path::new("/bin/bash").exists() {
+        assert_eq!(shell, "/bin/bash");
+    } else {
+        assert_eq!(shell, "/bin/sh");
+    }
+}
+
+#[test]
+fn provider_catalog_for_macos_keeps_the_v1_2_list() {
+    let providers = ProviderCatalog::make_for_platform(
+        true,
+        BinaryLocator::default(),
+        ProcessCommandRunner::default(),
+    );
+    assert_eq!(
+        providers
+            .iter()
+            .map(|provider| provider.id())
+            .collect::<Vec<_>>(),
+        [
+            ProviderId::homebrew(),
+            ProviderId::npm(),
+            ProviderId::pnpm(),
+            ProviderId::bun(),
+            ProviderId::cargo(),
+        ]
+    );
+}
+
+#[test]
+fn provider_catalog_for_linux_only_announces_installed_managers() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    for binary in ["apt", "dnf", "flatpak", "brew"] {
+        executable_in(directory.path(), binary);
+    }
+    let locator = BinaryLocator::new(vec![directory.path().to_string_lossy().into_owned()]);
+    let providers =
+        ProviderCatalog::make_for_platform(false, locator, ProcessCommandRunner::default());
+
+    // `pacman` no está instalado en esta máquina simulada: no aparece.
+    assert_eq!(
+        providers
+            .iter()
+            .map(|provider| provider.id())
+            .collect::<Vec<_>>(),
+        [
+            ProviderId::apt(),
+            ProviderId::dnf(),
+            ProviderId::flatpak(),
+            ProviderId::homebrew(),
+            ProviderId::npm(),
+            ProviderId::pnpm(),
+            ProviderId::bun(),
+            ProviderId::cargo(),
+        ]
+    );
+
+    // Sin ningún gestor nativo, Linux sigue teniendo los cuatro multiplataforma.
+    let bare = ProviderCatalog::make_for_platform(
+        false,
+        BinaryLocator::default(),
+        ProcessCommandRunner::default(),
+    );
+    assert_eq!(
+        bare.iter()
+            .map(|provider| provider.id())
+            .collect::<Vec<_>>(),
+        [
             ProviderId::npm(),
             ProviderId::pnpm(),
             ProviderId::bun(),

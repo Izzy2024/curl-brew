@@ -13,14 +13,28 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Homebrew formulae and casks.
+///
+/// Casks are a macOS concept: Linuxbrew has no `--cask` listing, so the provider is built with
+/// [`HomebrewProvider::with_casks`]`(false)` there and never runs a cask command.
 pub struct HomebrewProvider<L: Locating, R: CommandRunning> {
     locator: L,
     runner: R,
+    include_casks: bool,
 }
 
 impl<L: Locating, R: CommandRunning> HomebrewProvider<L, R> {
+    /// Casks on macOS, formulae only everywhere else.
     pub fn new(locator: L, runner: R) -> Self {
-        Self { locator, runner }
+        Self::with_casks(locator, runner, cfg!(target_os = "macos"))
+    }
+
+    /// Explicit cask support, so a Linuxbrew install and the tests behave deterministically.
+    pub fn with_casks(locator: L, runner: R, include_casks: bool) -> Self {
+        Self {
+            locator,
+            runner,
+            include_casks,
+        }
     }
 
     fn binary(&self) -> Result<String, ProviderFailure> {
@@ -35,6 +49,11 @@ impl<L: Locating, R: CommandRunning> HomebrewProvider<L, R> {
         } else {
             "--formula"
         }
+    }
+
+    /// A cask is only addressable when this provider was built with cask support.
+    fn supports(&self, kind: PackageKind) -> bool {
+        self.include_casks || kind != PackageKind::Cask
     }
 
     fn list(
@@ -99,6 +118,9 @@ impl<L: Locating, R: CommandRunning> PackageProvider for HomebrewProvider<L, R> 
             PackageKind::Formula,
             &["list", "--formula", "--versions"],
         )?;
+        if !self.include_casks {
+            return Ok(formulae);
+        }
         match self.list(&brew, PackageKind::Cask, &["list", "--cask", "--versions"]) {
             Ok(casks) => {
                 let mut packages = formulae;
@@ -121,6 +143,9 @@ impl<L: Locating, R: CommandRunning> PackageProvider for HomebrewProvider<L, R> 
         };
         let brew = self.binary()?;
         let formulae = self.search_kind(&brew, &text, PackageKind::Formula, "--formula")?;
+        if !self.include_casks {
+            return Ok(formulae);
+        }
         let casks = self.search_kind(&brew, &text, PackageKind::Cask, "--cask")?;
         let mut results = formulae;
         results.extend(casks);
@@ -161,7 +186,7 @@ impl<L: Locating, R: CommandRunning> PackageProvider for HomebrewProvider<L, R> 
     }
 
     fn plan_install(&self, package: &PackageRef) -> Option<PlannedCommand> {
-        if !PackageName::is_valid(&package.name) {
+        if !PackageName::is_valid(&package.name) || !self.supports(package.kind) {
             return None;
         }
         let brew = self.locator.locate("brew")?;
@@ -175,7 +200,7 @@ impl<L: Locating, R: CommandRunning> PackageProvider for HomebrewProvider<L, R> 
     }
 
     fn plan_uninstall(&self, package: &InstalledPackage) -> Option<PlannedCommand> {
-        if !PackageName::is_valid(&package.name) {
+        if !PackageName::is_valid(&package.name) || !self.supports(package.kind) {
             return None;
         }
         let brew = self.locator.locate("brew")?;
@@ -199,7 +224,7 @@ impl<L: Locating, R: CommandRunning> PackageProvider for HomebrewProvider<L, R> 
                 true,
             ));
         };
-        if !PackageName::is_valid(&package.name) {
+        if !PackageName::is_valid(&package.name) || !self.supports(package.kind) {
             return None;
         }
         Some(ToolCommand::build(

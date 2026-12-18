@@ -1,0 +1,6 @@
+curl.x86_64                          8.9.1-3.fc41                     updates
+dnf.x86_64                           4.21.1-4.fc41                    updates
+kernel.x86_64                        6.11.5-300.fc41                  updates
+vim-enhanced.x86_64                  9.1.820-1.fc41                   updates
+Obsoleting Packages
+vim-minimal.x86_64                   9.1.820-1.fc41                   updates

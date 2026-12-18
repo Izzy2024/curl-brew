@@ -10,6 +10,7 @@ pub mod command;
 pub mod locator;
 pub mod models;
 pub mod ordering;
+pub mod privileges;
 pub mod process_runner;
 pub mod progress;
 pub mod scripted;
@@ -26,6 +27,7 @@ pub use models::{
     package_identity,
 };
 pub use ordering::{PackageKindFilter, PackageOrdering, PackageSort, VersionText};
+pub use privileges::is_effective_root;
 pub use process_runner::ProcessCommandRunner;
 pub use progress::{DownloadProgress, ProgressParser};
 pub use scripted::{Script, ScriptedRunner};

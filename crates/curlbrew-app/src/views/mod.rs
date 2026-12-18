@@ -450,6 +450,8 @@ pub(crate) fn kind_title(kind: PackageKind) -> &'static str {
         PackageKind::Cask => "Cask",
         PackageKind::GlobalPackage => "Global",
         PackageKind::Tool => "Herramienta",
+        PackageKind::SystemPackage => "Sistema",
+        PackageKind::Flatpak => "Flatpak",
     }
 }
 

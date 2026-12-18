@@ -303,7 +303,11 @@ impl CurlCatalog {
 
     fn shell(command: &str, summary: String) -> PlannedCommand {
         PlannedCommand::new(
-            vec!["/bin/zsh".to_owned(), "-lc".to_owned(), command.to_owned()],
+            vec![
+                default_shell().to_owned(),
+                "-lc".to_owned(),
+                command.to_owned(),
+            ],
             summary,
         )
         .with_working_directory(Some(home_directory()))
@@ -360,6 +364,20 @@ fn is_safe_curl_line(command: &str) -> bool {
     command.contains("curl") && !command.contains('\n') && !command.contains('\r')
 }
 
+/// Login shell used to run the official installers: `zsh` on macOS (the platform default) and
+/// `bash` on Linux, degrading to `sh` where `bash` is not installed. Any other interpreter is
+/// refused by [`AllowlistedShellRunner`].
+pub fn default_shell() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return "/bin/zsh";
+    }
+    if Path::new("/bin/bash").exists() {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }
+}
+
 /// Home directory used as the working directory of catalog installers.
 fn home_directory() -> String {
     std::env::var("HOME").unwrap_or_default()
@@ -381,7 +399,13 @@ fn is_executable(path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Runs `/bin/zsh -lc <script>` only when `<script>` is in the catalog.
+/// Runs the login shell (`/bin/zsh`, `/bin/bash` or `/bin/sh`) with `-lc <script>` only when
+/// `<script>` is in the catalog.
+///
+/// The interpreter is part of the check: a script that is byte-identical to an official one is
+/// accepted under any of the three shells — the catalog commands are POSIX enough for all of
+/// them — but a modified script, another interpreter or extra arguments are refused before
+/// anything is spawned.
 pub struct AllowlistedShellRunner<R: CommandRunning> {
     pub allowed: HashSet<String>,
     inner: R,
@@ -394,6 +418,11 @@ impl<R: CommandRunning> AllowlistedShellRunner<R> {
     pub fn new(allowed: HashSet<String>, inner: R) -> Self {
         Self { allowed, inner }
     }
+
+    /// `true` for the shells [`default_shell`] can pick on this platform.
+    fn is_allowed_shell(executable: &str) -> bool {
+        matches!(executable, "/bin/zsh" | "/bin/bash" | "/bin/sh")
+    }
 }
 
 impl<R: CommandRunning> CommandRunning for AllowlistedShellRunner<R> {
@@ -405,7 +434,7 @@ impl<R: CommandRunning> CommandRunning for AllowlistedShellRunner<R> {
     ) {
         let script = command.argv.get(2).map(String::as_str).unwrap_or("");
         let valid = command.argv.len() == 3
-            && command.argv[0] == "/bin/zsh"
+            && Self::is_allowed_shell(&command.argv[0])
             && command.argv[1] == "-lc"
             && !script.contains('\n')
             && !script.contains('\r')

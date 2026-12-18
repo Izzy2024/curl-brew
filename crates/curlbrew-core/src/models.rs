@@ -6,7 +6,7 @@ use crate::command::PlannedCommand;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Identifier for a package manager (e.g. `"homebrew"`, `"npm"`, `"pnpm"`, `"bun"`).
+/// Identifier for a package manager (e.g. `"homebrew"`, `"apt"`, `"flatpak"`, `"npm"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProviderId(pub String);
@@ -17,6 +17,10 @@ impl ProviderId {
     pub const PNPM: &'static str = "pnpm";
     pub const BUN: &'static str = "bun";
     pub const CARGO: &'static str = "cargo";
+    pub const APT: &'static str = "apt";
+    pub const DNF: &'static str = "dnf";
+    pub const PACMAN: &'static str = "pacman";
+    pub const FLATPAK: &'static str = "flatpak";
 
     pub fn new(raw: impl Into<String>) -> Self {
         Self(raw.into())
@@ -40,6 +44,22 @@ impl ProviderId {
 
     pub fn cargo() -> Self {
         Self::new(Self::CARGO)
+    }
+
+    pub fn apt() -> Self {
+        Self::new(Self::APT)
+    }
+
+    pub fn dnf() -> Self {
+        Self::new(Self::DNF)
+    }
+
+    pub fn pacman() -> Self {
+        Self::new(Self::PACMAN)
+    }
+
+    pub fn flatpak() -> Self {
+        Self::new(Self::FLATPAK)
     }
 
     pub fn as_str(&self) -> &str {
@@ -72,10 +92,21 @@ pub enum PackageKind {
     Cask,
     GlobalPackage,
     Tool,
+    /// Native distribution package (`apt`, `dnf`, `pacman`).
+    SystemPackage,
+    /// Flatpak application.
+    Flatpak,
 }
 
 impl PackageKind {
-    pub const ALL: [Self; 4] = [Self::Formula, Self::Cask, Self::GlobalPackage, Self::Tool];
+    pub const ALL: [Self; 6] = [
+        Self::Formula,
+        Self::Cask,
+        Self::GlobalPackage,
+        Self::Tool,
+        Self::SystemPackage,
+        Self::Flatpak,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -83,6 +114,8 @@ impl PackageKind {
             Self::Cask => "cask",
             Self::GlobalPackage => "globalPackage",
             Self::Tool => "tool",
+            Self::SystemPackage => "systemPackage",
+            Self::Flatpak => "flatpak",
         }
     }
 }

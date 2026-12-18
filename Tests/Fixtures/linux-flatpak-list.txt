@@ -1,0 +1,4 @@
+com.spotify.Client	1.2.45.1040g6	Music streaming service	user
+md.obsidian.Obsidian	1.7.7	Obsidian note taking application	system
+org.mozilla.firefox	135.0	Firefox web browser	user
+org.remmina.Remmina	1.4.37	Remote desktop client	system

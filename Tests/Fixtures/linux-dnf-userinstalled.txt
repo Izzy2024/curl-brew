@@ -1,0 +1,8 @@
+curl	8.9.1-2.fc41	command line tool for transferring data with URL syntax
+dnf	4.21.1-2.fc41	Package manager
+git	2.47.0-1.fc41	Fast Version Control System
+kernel-core	6.11.3-300.fc41	The Linux kernel
+kernel-core	6.11.4-301.fc41	The Linux kernel
+python3	3.13.0-1.fc41	Python 3.13 interpreter
+vim-enhanced	9.1.815-1.fc41	A version of the VIM editor which includes recent enhancements
+zlib-ng-compat	2.2.2-1.fc41	Zlib compatible compression library

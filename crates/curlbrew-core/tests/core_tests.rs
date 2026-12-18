@@ -97,6 +97,83 @@ fn environment_path_keeps_homebrew_visible() {
 }
 
 #[test]
+fn extra_paths_cover_the_linux_package_manager_directories() {
+    let extra = BinaryLocator::extra_paths("/home/example");
+    for expected in [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+        "/home/linuxbrew/.linuxbrew/sbin",
+        "/usr/local/sbin",
+        "/usr/sbin",
+        "/sbin",
+        "/home/example/.local/bin",
+        "/home/example/.local/share/pnpm",
+        "/home/example/.bun/bin",
+        "/home/example/.cargo/bin",
+        "/home/example/.nix-profile/bin",
+    ] {
+        assert!(
+            extra.iter().any(|path| path == expected),
+            "falta {expected} en {extra:?}"
+        );
+    }
+    // Todo absoluto: una entrada relativa dejaría que el cwd secuestre la búsqueda.
+    assert!(extra.iter().all(|path| path.starts_with('/')));
+    // Sin duplicados, para no escanear dos veces el mismo directorio.
+    let mut unique = extra.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), extra.len());
+}
+
+#[test]
+fn linux_search_paths_reach_the_native_package_managers() {
+    let merged = BinaryLocator::merged_search_paths("/usr/bin", "/home/example");
+    assert!(merged.contains(&"/usr/sbin".to_owned()));
+    assert!(merged.contains(&"/sbin".to_owned()));
+    assert!(merged.contains(&"/home/linuxbrew/.linuxbrew/bin".to_owned()));
+    assert!(merged.contains(&"/home/example/.local/share/pnpm".to_owned()));
+    // Un directorio repetido en el PATH heredado no se añade dos veces.
+    assert_eq!(merged.iter().filter(|path| *path == "/usr/bin").count(), 1);
+}
+
+#[test]
+fn new_package_kinds_and_providers_are_stable_wire_names() {
+    assert_eq!(PackageKind::SystemPackage.as_str(), "systemPackage");
+    assert_eq!(PackageKind::Flatpak.as_str(), "flatpak");
+    assert!(PackageKind::ALL.contains(&PackageKind::SystemPackage));
+    assert!(PackageKind::ALL.contains(&PackageKind::Flatpak));
+    assert_eq!(PackageKind::ALL.len(), 6);
+    // Serde comparte el nombre con la UI: ambos extremos del protocolo ven la misma cadena.
+    assert_eq!(
+        serde_json::to_string(&PackageKind::SystemPackage).expect("serializar"),
+        "\"systemPackage\""
+    );
+    assert_eq!(
+        serde_json::to_string(&PackageKind::Flatpak).expect("serializar"),
+        "\"flatpak\""
+    );
+
+    assert_eq!(ProviderId::APT, "apt");
+    assert_eq!(ProviderId::DNF, "dnf");
+    assert_eq!(ProviderId::PACMAN, "pacman");
+    assert_eq!(ProviderId::FLATPAK, "flatpak");
+    assert_eq!(ProviderId::apt().as_str(), "apt");
+    assert_eq!(ProviderId::dnf().as_str(), "dnf");
+    assert_eq!(ProviderId::pacman().as_str(), "pacman");
+    assert_eq!(ProviderId::flatpak().as_str(), "flatpak");
+    // La identidad incluye proveedor y tipo: un `flatpak` nunca colisiona con una fórmula.
+    assert_ne!(
+        curlbrew_core::package_identity(&ProviderId::flatpak(), PackageKind::Flatpak, "firefox"),
+        curlbrew_core::package_identity(&ProviderId::homebrew(), PackageKind::Cask, "firefox")
+    );
+}
+
+#[test]
 fn echo_does_not_interpret_shell() {
     let directory = tempfile::tempdir().expect("tempdir");
     let marker = directory.path().join("marker");

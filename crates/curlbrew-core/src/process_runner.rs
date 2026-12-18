@@ -1,9 +1,13 @@
 //! Direct OS process runner with optional PTY allocation and shell rejection.
 //!
 //! Ported 1:1 from `Sources/CellarCore/CommandRunner.swift` (`ProcessCommandRunner`),
-//! without `unsafe`. Child output is pumped by two scoped threads into an mpsc channel so
+//! without `unsafe`. Child output is pumped by two detached threads into an mpsc channel so
 //! the caller's `on_event` runs serialized on one thread; the receive loop checks the
 //! cancel token between events and kills the child when it fires.
+//!
+//! The pumps are detached rather than scoped because a cancellation must never block the
+//! engine thread: a `sudo` child that is setuid-root cannot be signalled from here (`EPERM`),
+//! and its pipes only reach EOF when the foreign process decides to exit.
 
 use crate::command::{
     CancelToken, CommandDefaults, CommandRunning, OperationEvent, PlannedCommand,
@@ -11,7 +15,7 @@ use crate::command::{
 use crate::locator::BinaryLocator;
 use nix::pty::{Winsize, openpty};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -119,7 +123,11 @@ impl ProcessCommandRunner {
     }
 
     /// Reads child stdout (PTY master or pipe) and stderr while polling `cancel`; returns
-    /// the child's exit status. Events are forwarded through `on_event` serialized.
+    /// the child's exit code. Events are forwarded through `on_event` serialized.
+    ///
+    /// The pumps run on detached threads: a child this process is not allowed to signal (a
+    /// setuid-root `sudo`) would otherwise keep a scope join — and therefore the engine thread —
+    /// waiting long after the cancellation.
     fn supervise(
         &self,
         mut child: Child,
@@ -127,26 +135,36 @@ impl ProcessCommandRunner {
         stderr: Box<dyn Read + Send>,
         cancel: &CancelToken,
         on_event: &mut dyn FnMut(OperationEvent),
-    ) -> std::io::Result<ExitStatus> {
+    ) -> io::Result<i32> {
         let (sender, receiver): (Sender<OperationEvent>, Receiver<OperationEvent>) =
             std::sync::mpsc::channel();
         let stderr_sender = sender.clone();
-        std::thread::scope(|scope| {
-            scope.spawn(move || Self::pump(stdout, sender, OperationEvent::Stdout));
-            scope.spawn(move || Self::pump(stderr, stderr_sender, OperationEvent::Stderr));
-            loop {
-                if cancel.is_cancelled() {
-                    // Already-dead children return an error we ignore.
-                    let _ = child.kill();
-                }
-                match receiver.recv_timeout(CANCEL_POLL) {
-                    Ok(event) => on_event(event),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break,
+        let _ = std::thread::spawn(move || Self::pump(stdout, sender, OperationEvent::Stdout));
+        let _ =
+            std::thread::spawn(move || Self::pump(stderr, stderr_sender, OperationEvent::Stderr));
+        loop {
+            if cancel.is_cancelled() {
+                match child.kill() {
+                    Ok(()) => {}
+                    // `EPERM`: the child is a setuid-root `sudo`, so this unprivileged process
+                    // cannot signal it. Waiting would hang the caller until a password prompt
+                    // it can never answer times out, so the operation is reported as cancelled
+                    // (the SIGTERM convention, `-15`) and the pipes are abandoned here.
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        return Ok(-15);
+                    }
+                    // Already-dead children and other races are ignored: the loop keeps
+                    // polling until the pumps see EOF.
+                    Err(_) => {}
                 }
             }
-            child.wait()
-        })
+            match receiver.recv_timeout(CANCEL_POLL) {
+                Ok(event) => on_event(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        child.wait().map(Self::exit_code)
     }
 }
 
@@ -248,7 +266,7 @@ impl CommandRunning for ProcessCommandRunner {
         let stderr = Box::new(child.stderr.take().expect("stderr was piped"));
 
         match self.supervise(child, stdout, stderr, cancel, on_event) {
-            Ok(status) => on_event(OperationEvent::Finished(Self::exit_code(status))),
+            Ok(code) => on_event(OperationEvent::Finished(code)),
             Err(error) => on_event(OperationEvent::Failed(error.to_string())),
         }
     }
