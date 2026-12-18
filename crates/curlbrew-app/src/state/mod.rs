@@ -18,10 +18,12 @@ mod model;
 mod operations;
 mod queries;
 
+pub(crate) use actions::valid_web_url;
 pub(crate) use backend::BgEvent;
 pub(crate) use model::NOTICE_SECONDS;
 pub use model::{
-    FRAME_KEY, LOG_LIMIT, LogLine, PendingOperation, ProviderSnapshot, Section, StatusNotice,
+    FRAME_KEY, InstallerFilter, LOG_LIMIT, LogLine, PendingOperation, ProviderSnapshot, Section,
+    StatusNotice, ThemeMode,
 };
 
 use std::collections::HashMap;
@@ -67,6 +69,8 @@ pub struct AppState {
     pub upgrades_only: bool,
     pub sort: PackageSort,
     pub kind_filter: PackageKindFilter,
+    pub installer_query: TextEdit,
+    pub installer_filter: InstallerFilter,
     // --- navegación ---
     pub section: Section,
     pub installer_selection: Option<String>,
@@ -105,6 +109,7 @@ pub struct AppState {
     pub error_message: Option<String>,
     // --- apariencia forzada por una escena ---
     pub force_dark: Option<bool>,
+    pub theme_mode: ThemeMode,
     /// `true` cuando la ilustración de fondo está visible detrás de la interfaz.
     pub show_background: bool,
     // --- trabajo en segundo plano ---
@@ -149,6 +154,8 @@ impl AppState {
             upgrades_only: false,
             sort: PackageSort::UpdatesFirst,
             kind_filter: PackageKindFilter::All,
+            installer_query: TextEdit::new(""),
+            installer_filter: InstallerFilter::All,
             section: Section::Overview,
             installer_selection: None,
             sidebar: PaneState::new(232.0).range(196.0, 340.0),
@@ -176,6 +183,7 @@ impl AppState {
             notice: None,
             error_message: None,
             force_dark: None,
+            theme_mode: ThemeMode::System,
             show_background: true,
             generation: 0,
             detail_generation: 0,
@@ -206,7 +214,9 @@ impl AppState {
     pub fn production() -> Self {
         let mut state = Self::production_backends();
         state.autoload = true;
-        state.show_background = load_show_background(&state.home);
+        let prefs = load_preferences(&state.home);
+        state.show_background = prefs.show_background;
+        state.theme_mode = prefs.theme;
         state
     }
 
@@ -240,7 +250,23 @@ impl AppState {
 /// Preferencias mínimas de apariencia guardadas en `~/.config/curlbrew/preferences.json`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Preferences {
+    #[serde(default = "default_show_background")]
     show_background: bool,
+    #[serde(default)]
+    theme: ThemeMode,
+}
+
+fn default_show_background() -> bool {
+    true
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            show_background: default_show_background(),
+            theme: ThemeMode::System,
+        }
+    }
 }
 
 fn preferences_path(home: &str) -> Option<std::path::PathBuf> {
@@ -252,22 +278,18 @@ fn preferences_path(home: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-fn load_show_background(home: &str) -> bool {
-    let Some(path) = preferences_path(home) else {
-        return true;
-    };
-    std::fs::read_to_string(path)
-        .ok()
+fn load_preferences(home: &str) -> Preferences {
+    preferences_path(home)
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| serde_json::from_str::<Preferences>(&raw).ok())
-        .is_none_or(|prefs| prefs.show_background)
+        .unwrap_or_default()
 }
 
-/// Guarda la preferencia de fondo y reporta si el disco la aceptó.
+/// Guarda ambas preferencias y reporta si el disco las aceptó.
 ///
 /// Escribe a un archivo temporal y lo renombra: una escritura truncada (o un corte de energía
-/// a mitad) dejaría un JSON inválido que `load_show_background` degrada a "activado" para
-/// siempre, ocultando la preferencia real del usuario.
-pub(super) fn save_show_background(home: &str, show_background: bool) -> bool {
+/// a mitad) no sustituye el JSON anterior por un archivo inválido.
+pub(super) fn save_preferences(home: &str, show_background: bool, theme: ThemeMode) -> bool {
     let Some(path) = preferences_path(home) else {
         return false;
     };
@@ -276,7 +298,10 @@ pub(super) fn save_show_background(home: &str, show_background: bool) -> bool {
     {
         return false;
     }
-    let Ok(json) = serde_json::to_string_pretty(&Preferences { show_background }) else {
+    let Ok(json) = serde_json::to_string_pretty(&Preferences {
+        show_background,
+        theme,
+    }) else {
         return false;
     };
     let tmp = path.with_extension("json.tmp");
@@ -364,5 +389,173 @@ mod tests {
         assert!(state.error_message.is_some());
         state.dismiss_error();
         assert!(state.error_message.is_none());
+    }
+
+    #[test]
+    fn old_preferences_default_to_the_system_theme() {
+        let temp = tempfile::tempdir().expect("directorio temporal");
+        let home = temp.path().to_str().expect("ruta UTF-8");
+        let path = preferences_path(home).expect("ruta de preferencias");
+        std::fs::create_dir_all(path.parent().expect("directorio de configuración"))
+            .expect("crear configuración");
+        std::fs::write(&path, r#"{"show_background": false}"#).expect("preferencias antiguas");
+
+        let prefs = load_preferences(home);
+
+        assert!(!prefs.show_background);
+        assert_eq!(prefs.theme, ThemeMode::System);
+    }
+
+    #[test]
+    fn preferences_round_trip_preserves_background_and_theme_atomically() {
+        let temp = tempfile::tempdir().expect("directorio temporal");
+        let home = temp.path().to_str().expect("ruta UTF-8");
+        let path = preferences_path(home).expect("ruta de preferencias");
+
+        assert!(save_preferences(home, false, ThemeMode::Dark));
+
+        assert!(!path.with_extension("json.tmp").exists());
+        let raw = std::fs::read_to_string(&path).expect("leer preferencias");
+        let json: serde_json::Value = serde_json::from_str(&raw).expect("JSON válido");
+        assert_eq!(json["show_background"], false);
+        assert_eq!(json["theme"], "dark");
+        let prefs = load_preferences(home);
+        assert!(!prefs.show_background);
+        assert_eq!(prefs.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn theme_cycles_and_background_changes_keep_both_preferences() {
+        assert_eq!(ThemeMode::System.next(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.next(), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.next(), ThemeMode::System);
+        assert_eq!(ThemeMode::System.label(), "Sistema");
+        assert_eq!(ThemeMode::Light.label(), "Claro");
+        assert_eq!(ThemeMode::Dark.label(), "Oscuro");
+
+        let temp = tempfile::tempdir().expect("directorio temporal");
+        let home = temp.path().to_str().expect("ruta UTF-8");
+        let mut state = demo_state();
+        state.home = home.to_owned();
+        state.autoload = true;
+        state.show_background = false;
+        state.theme_mode = ThemeMode::Light;
+
+        state.cycle_theme();
+
+        assert_eq!(state.theme_mode, ThemeMode::Dark);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| !notice.is_error && notice.text.contains("Oscuro"))
+        );
+        let prefs = load_preferences(home);
+        assert!(!prefs.show_background);
+        assert_eq!(prefs.theme, ThemeMode::Dark);
+
+        state.toggle_background();
+        let prefs = load_preferences(home);
+        assert!(prefs.show_background);
+        assert_eq!(prefs.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn forced_appearance_precedes_the_saved_theme() {
+        let mut state = demo_state();
+        state.theme_mode = ThemeMode::Dark;
+        assert!(state.is_dark(false));
+        state.theme_mode = ThemeMode::Light;
+        assert!(!state.is_dark(true));
+        state.theme_mode = ThemeMode::System;
+        assert!(state.is_dark(true));
+        assert!(!state.is_dark(false));
+
+        state.theme_mode = ThemeMode::Dark;
+        state.force_dark = Some(false);
+        assert!(!state.is_dark(true));
+        state.theme_mode = ThemeMode::Light;
+        state.force_dark = Some(true);
+        assert!(state.is_dark(false));
+    }
+
+    #[test]
+    fn open_web_rejects_unsafe_urls_and_previews_valid_ones() {
+        let mut state = demo_state();
+        for invalid in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "",
+            "https:///sin-host",
+            "https://brew.sh/con espacios",
+            "https://brew.sh/\npath",
+        ] {
+            state.open_web(invalid);
+            assert!(
+                state.notice.as_ref().is_some_and(
+                    |notice| notice.is_error && notice.text == "La dirección web no es válida"
+                ),
+                "debería rechazar {invalid:?}"
+            );
+        }
+
+        state.open_web("  https://brew.sh  ");
+        assert!(state.notice.as_ref().is_some_and(|notice| {
+            !notice.is_error && notice.text == "Vista previa: abriría https://brew.sh"
+        }));
+    }
+
+    #[test]
+    fn reveal_in_finder_rejects_unsafe_paths_and_previews_absolute_ones() {
+        let mut state = demo_state();
+        for invalid in ["relative/path", "/tmp/../etc", "", "/tmp/\0"] {
+            state.reveal_in_finder(invalid);
+            assert!(
+                state
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.is_error && notice.text == "La ruta no es válida"),
+                "debería rechazar {invalid:?}"
+            );
+        }
+
+        state.reveal_in_finder("  /Applications/Magpie.app  ");
+        assert!(state.notice.as_ref().is_some_and(|notice| {
+            !notice.is_error
+                && notice.text == "Vista previa: mostraría /Applications/Magpie.app en Finder"
+        }));
+    }
+
+    #[test]
+    fn installers_filter_by_text_and_presence() {
+        let mut state = demo_state();
+        assert_eq!(state.filtered_installers().len(), 4);
+
+        state.installer_filter = InstallerFilter::Installed;
+        let installed: Vec<&str> = state
+            .filtered_installers()
+            .into_iter()
+            .map(|status| status.installer.name.as_str())
+            .collect();
+        assert_eq!(installed, ["Magpie", "Starship"]);
+
+        state.installer_filter = InstallerFilter::Missing;
+        let missing: Vec<&str> = state
+            .filtered_installers()
+            .into_iter()
+            .map(|status| status.installer.name.as_str())
+            .collect();
+        assert_eq!(missing, ["Oh My Zsh", "uv"]);
+
+        state.installer_filter = InstallerFilter::All;
+        state.installer_query = rune::TextEdit::new("PANTALLA");
+        let matches = state.filtered_installers();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].installer.name, "Magpie");
+
+        state.installer_query = rune::TextEdit::new("ASTRAL.SH/UV");
+        let matches = state.filtered_installers();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].installer.name, "uv");
     }
 }

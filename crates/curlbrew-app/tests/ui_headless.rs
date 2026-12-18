@@ -26,7 +26,7 @@ use std::time::Duration;
 use curlbrew_core::{PackageKind, PackageKindFilter, ProviderId};
 use rune::{Env, Runtime, TextEdit};
 
-use state::AppState;
+use state::{AppState, InstallerFilter, ThemeMode};
 
 const WINDOW: (f32, f32) = (1120.0, 760.0);
 
@@ -455,6 +455,106 @@ fn background_image_can_be_toggled_from_the_toolbar() {
     click(&mut rt, "toolbar-background");
     assert!(rt.state.show_background, "volver a pulsarlo la muestra otra vez");
     assert!(rt.find("app-background").is_some());
+}
+
+#[test]
+fn theme_toolbar_cycles_through_all_modes() {
+    let demo = demo::scene("overview");
+    let mut rt = runtime(demo.state);
+    assert!(rt.find("toolbar-theme").is_some());
+    assert!(rt.accessibility_json().to_string().contains("Tema: Sistema"));
+
+    click(&mut rt, "toolbar-theme");
+    assert_eq!(rt.state.theme_mode, ThemeMode::Light);
+    click(&mut rt, "toolbar-theme");
+    assert_eq!(rt.state.theme_mode, ThemeMode::Dark);
+    click(&mut rt, "toolbar-theme");
+    assert_eq!(rt.state.theme_mode, ThemeMode::System);
+}
+
+#[test]
+fn provider_quick_actions_only_preview_in_headless_mode() {
+    let demo = demo::scene("provider");
+    let runner = demo.runner.clone();
+    let mut rt = runtime(demo.state);
+    assert!(rt.find("detail-open-web").is_some());
+    assert!(rt.find("detail-reveal-finder").is_some());
+
+    click(&mut rt, "detail-open-web");
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        !notice.is_error
+            && notice.text == "Vista previa: abriría https://github.com/aristocratos/btop"
+    }));
+    click(&mut rt, "detail-reveal-finder");
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        !notice.is_error
+            && notice.text == "Vista previa: mostraría /opt/homebrew/Cellar/btop/1.4.0 en Finder"
+    }));
+    assert!(runner.ran().is_empty());
+}
+
+#[test]
+fn installer_search_filters_and_quick_actions_work_headlessly() {
+    let demo = demo::scene("installers");
+    let runner = demo.runner.clone();
+    let mut rt = runtime(demo.state);
+    for key in [
+        "installer-query",
+        "installer-open-web",
+        "installer-reveal-finder",
+        "installer-filter-all",
+        "installer-filter-installed",
+        "installer-filter-missing",
+    ] {
+        assert!(rt.find(key).is_some(), "falta el control {key}");
+    }
+
+    click(&mut rt, "installer-query");
+    click(&mut rt, "installer-open-web");
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Vista previa: abriría https://magpie.app/docs")
+    );
+    click(&mut rt, "installer-reveal-finder");
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.text == "Vista previa: mostraría /Applications/Magpie.app en Finder"
+    }));
+
+    click(&mut rt, "installer-filter-missing");
+    assert_eq!(rt.state.installer_filter, InstallerFilter::Missing);
+    assert!(rt.find("installer-magpie").is_none());
+    assert!(rt.find("installer-ohmyzsh").is_some());
+
+    rt.update(|s, _| s.installer_query = TextEdit::new("magpie"));
+    rt.frame(0.0);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Ningún instalador coincide")
+    );
+
+    click(&mut rt, "installer-filter-all");
+    assert_eq!(rt.state.installer_filter, InstallerFilter::All);
+    assert!(rt.find("installer-magpie").is_some());
+    assert!(rt.find("installer-ohmyzsh").is_none());
+    assert!(runner.ran().is_empty());
+}
+
+#[test]
+fn changing_section_resets_installer_search_and_filter() {
+    let demo = demo::scene("installers");
+    let mut rt = runtime(demo.state);
+    rt.update(|s, _| {
+        s.installer_query = TextEdit::new("magpie");
+        s.installer_filter = InstallerFilter::Installed;
+    });
+
+    click(&mut rt, "nav-overview");
+
+    assert_eq!(rt.state.installer_query.text, "");
+    assert_eq!(rt.state.installer_filter, InstallerFilter::All);
 }
 
 /// Diagnóstico: vuelca el árbol con la geometría resuelta para revisarlo a ojo.

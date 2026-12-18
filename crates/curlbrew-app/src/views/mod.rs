@@ -253,6 +253,15 @@ fn toolbar(s: &AppState, k: &Kit) -> Toolbar {
             .build(k)
             .key("toolbar-background"),
     );
+    actions = actions.child(
+        Button::new(format!("Tema: {}", s.theme_mode.label()))
+            .icon(&theme::THEME)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.cycle_theme())
+            .build(k)
+            .key("toolbar-theme"),
+    );
     if s.is_busy {
         actions = actions.child(
             Button::new("Detener")

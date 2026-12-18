@@ -7,6 +7,43 @@ use curlbrew_core::{PlannedCommand, ProviderAvailability, ProviderId};
 
 use super::AppState;
 
+/// Apariencia elegida por la persona; `System` sigue al sistema operativo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Sistema",
+            Self::Light => "Claro",
+            Self::Dark => "Oscuro",
+        }
+    }
+}
+
+/// Estado de instalación usado por los filtros de la sección de instaladores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallerFilter {
+    #[default]
+    All,
+    Installed,
+    Missing,
+}
+
 /// Sección de la barra lateral.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Section {

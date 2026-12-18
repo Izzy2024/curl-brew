@@ -5,9 +5,9 @@ use std::sync::Arc;
 use curlbrew_core::{
     InstalledPackage, PackageKind, PackageOrdering, PackageProvider, PackageUpgrade, ProviderId,
 };
-use curlbrew_providers::CurlInstallerStatus;
+use curlbrew_providers::{CurlInstallerStatus, CurlPresence};
 
-use super::{AppState, ProviderSnapshot};
+use super::{AppState, InstallerFilter, ProviderSnapshot, ThemeMode};
 
 impl AppState {
     // --- consultas ---------------------------------------------------------------
@@ -17,7 +17,14 @@ impl AppState {
     }
 
     pub fn is_dark(&self, system_dark: bool) -> bool {
-        crate::theme::resolve_dark(self.force_dark, system_dark)
+        if let Some(dark) = self.force_dark {
+            return dark;
+        }
+        match self.theme_mode {
+            ThemeMode::System => system_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        }
     }
 
     /// Identificadores y nombres de los gestores, en el orden del catálogo.
@@ -130,6 +137,36 @@ impl AppState {
     pub fn selected_installer(&self) -> Option<&CurlInstallerStatus> {
         let id = self.installer_selection.as_deref()?;
         self.installers.iter().find(|s| s.id() == id)
+    }
+
+    /// Instaladores que coinciden con el texto y el estado seleccionados.
+    pub fn filtered_installers(&self) -> Vec<&CurlInstallerStatus> {
+        let query = self.installer_query.text.trim().to_lowercase();
+        self.installers
+            .iter()
+            .filter(|status| {
+                let presence_matches = match self.installer_filter {
+                    InstallerFilter::All => true,
+                    InstallerFilter::Installed => {
+                        matches!(&status.presence, CurlPresence::Installed { .. })
+                    }
+                    InstallerFilter::Missing => {
+                        matches!(&status.presence, CurlPresence::Missing)
+                    }
+                };
+                if !presence_matches {
+                    return false;
+                }
+                query.is_empty()
+                    || [
+                        status.installer.name.as_str(),
+                        status.installer.summary.as_str(),
+                        status.installer.command.as_str(),
+                    ]
+                    .into_iter()
+                    .any(|text| text.to_lowercase().contains(&query))
+            })
+            .collect()
     }
 
     pub fn log_text(&self) -> String {

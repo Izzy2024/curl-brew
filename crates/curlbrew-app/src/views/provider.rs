@@ -382,6 +382,50 @@ fn detail_panel(s: &AppState, k: &Kit, id: &ProviderId) -> El {
                 ),
         ),
     };
+    let homepage = s
+        .details
+        .as_ref()
+        .and_then(|details| details.homepage.as_deref())
+        .map(str::trim)
+        .filter(|url| crate::state::valid_web_url(url));
+    let location = s
+        .details
+        .as_ref()
+        .and_then(|details| details.location.clone())
+        .or_else(|| package.location.clone());
+    if homepage.is_some() || location.as_deref().is_some_and(|path| !path.is_empty()) {
+        let mut quick_actions = row()
+            .key("detail-quick-actions")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .wrap();
+        if let Some(url) = homepage {
+            let url = url.to_owned();
+            quick_actions = quick_actions.child(
+                Button::new("Abrir web")
+                    .icon(&theme::EXTERNAL)
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut AppState| s.open_web(&url))
+                    .build(k)
+                    .key("detail-open-web"),
+            );
+        }
+        if let Some(path) = location.as_deref().filter(|path| !path.is_empty()) {
+            let path = path.to_owned();
+            quick_actions = quick_actions.child(
+                Button::new("Mostrar en Finder")
+                    .icon(&theme::FOLDER)
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut AppState| s.reveal_in_finder(&path))
+                    .build(k)
+                    .key("detail-reveal-finder"),
+            );
+        }
+        body = body.child(quick_actions);
+    }
     if s.upgrade_for(&package.id).is_some()
         && let Some(preview) = s.preview(package, true)
     {

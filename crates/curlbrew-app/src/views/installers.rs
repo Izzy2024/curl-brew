@@ -2,10 +2,10 @@
 
 use curlbrew_providers::{CurlInstallerStatus, CurlPresence};
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use super::{DETAIL_WIDTH, card, command_box, empty_state, field_row, icon_el, section_label};
-use crate::state::AppState;
+use crate::state::{AppState, InstallerFilter};
 use crate::theme;
 
 /// La sección de instaladores.
@@ -26,6 +26,7 @@ pub fn installers(s: &AppState, k: &Kit) -> El {
                     "Solo el instalador oficial de cada herramienta",
                 )),
         )
+        .child(filter_bar(s, k))
         .child(
             row()
                 .w_full()
@@ -36,16 +37,76 @@ pub fn installers(s: &AppState, k: &Kit) -> El {
         )
 }
 
+fn filter_bar(s: &AppState, k: &Kit) -> El {
+    let search = TextInput::new(&s.installer_query)
+        .placeholder("Filtrar instaladores")
+        .leading_icon(&theme::SEARCH)
+        .on_edit(|s: &mut AppState| &mut s.installer_query)
+        .build(k)
+        .key("installer-query")
+        .grow(1.0)
+        .min_w(160.0);
+    let mut filters = row().key("installer-filter").gap(6.0).center_y();
+    for (label, filter, key) in [
+        ("Todos", InstallerFilter::All, "installer-filter-all"),
+        (
+            "Instalados",
+            InstallerFilter::Installed,
+            "installer-filter-installed",
+        ),
+        (
+            "Disponibles",
+            InstallerFilter::Missing,
+            "installer-filter-missing",
+        ),
+    ] {
+        filters = filters.child(
+            Button::new(label)
+                .variant(if s.installer_filter == filter {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Mini)
+                .on_press(move |s: &mut AppState| s.installer_filter = filter)
+                .build(k)
+                .key(key),
+        );
+    }
+    row()
+        .key("installer-filters")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(16.0)
+        .pb(10.0)
+        .child(search)
+        .child(filters)
+}
+
 fn list(s: &AppState, k: &Kit) -> El {
-    if s.installers.is_empty() {
-        return col().w_full().grow(1.0).min_h(0.0).child(empty_state(
-            k,
-            "Sin instaladores",
-            "El catálogo de instaladores está vacío en esta compilación.",
-        ));
+    let rows = s.filtered_installers();
+    if rows.is_empty() {
+        let (title, detail) = if s.installers.is_empty() {
+            (
+                "Sin instaladores",
+                "El catálogo de instaladores está vacío en esta compilación.",
+            )
+        } else {
+            (
+                "Ningún instalador coincide",
+                "Prueba con otro texto o cambia el filtro.",
+            )
+        };
+        return col()
+            .key("installer-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(empty_state(k, title, detail));
     }
     let mut body = col().w_full().gap(4.0).padding(12.0);
-    for status in &s.installers {
+    for status in rows {
         body = body.child(installer_row(s, k, status));
     }
     k.scroll_bar(
@@ -188,6 +249,44 @@ fn detail(s: &AppState, k: &Kit) -> El {
                 .selectable(true)
                 .truncate(),
         );
+    let docs_url = installer.docs_url.trim();
+    let installed_path = match &status.presence {
+        CurlPresence::Installed { path, .. } if !path.is_empty() => Some(path.as_str()),
+        _ => None,
+    };
+    if crate::state::valid_web_url(docs_url) || installed_path.is_some() {
+        let mut quick_actions = row()
+            .key("installer-quick-actions")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .wrap();
+        if crate::state::valid_web_url(docs_url) {
+            let url = docs_url.to_owned();
+            quick_actions = quick_actions.child(
+                Button::new("Abrir web")
+                    .icon(&theme::EXTERNAL)
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut AppState| s.open_web(&url))
+                    .build(k)
+                    .key("installer-open-web"),
+            );
+        }
+        if let Some(path) = installed_path {
+            let path = path.to_owned();
+            quick_actions = quick_actions.child(
+                Button::new("Mostrar en Finder")
+                    .icon(&theme::FOLDER)
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut AppState| s.reveal_in_finder(&path))
+                    .build(k)
+                    .key("installer-reveal-finder"),
+            );
+        }
+        body = body.child(quick_actions);
+    }
     let mut actions = row().key("installer-actions").w_full().gap(8.0).center_y();
     actions = actions.child(
         Button::new(if installed { "Reinstalar" } else { "Instalar" })
