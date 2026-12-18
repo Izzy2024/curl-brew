@@ -1,6 +1,6 @@
 {
   "name": "curlbrew",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "See what your Mac's or Linux machine's package managers have installed, find what is out of date, and update or remove it from the terminal.",
   "keywords": [
     "macos",

@@ -2,13 +2,13 @@
 
 [English](README.md) · **Español**
 
-App nativa de macOS **y CLI interactivo de terminal** para ver y administrar **Homebrew, npm, pnpm, bun y cargo**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
+App nativa de macOS y **CLI interactivo de terminal para macOS y Linux** para ver y administrar **Homebrew (y Linuxbrew), apt, dnf, pacman, flatpak, npm, pnpm, bun y cargo**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
 
 La idea es la de [BrewUI](https://github.com/Homebrew/brewui): una ventana para quien no quiere vivir en la terminal, **sin esconder qué se va a ejecutar**. Cada acción muestra el comando exacto y pide confirmación antes de correrlo.
 
 El código es independiente. BrewUI es AGPL y este proyecto no reutiliza su código.
 
-Curlbrew 1.2.0 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
+Curlbrew 1.3.0 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
 
 Más documentación: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
@@ -18,14 +18,31 @@ Más documentación: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](C
 
 ## Requisitos
 
+**App de escritorio (por ahora solo macOS)**
+
 - macOS 14 (Sonoma) o posterior
 - **Apple Silicon** (M1–M5). El binario es arm64; no hay slice Intel.
-- Para compilar desde código fuente: toolchain de Rust (`rustup`; esta máquina compila con rustc 1.100).
-- Para el CLI interactivo (`curlbrew`): Node.js 20.11+ (`brew install node`) y una terminal compatible con el protocolo gráfico de Kitty (Ghostty, kitty, WezTerm, iTerm2 o Rex) para el renderizado en píxeles; en otras terminales degrada automáticamente a vista de texto/celdas.
+
+**CLI (`curlbrew`) — macOS y Linux**
+
+- **macOS**: 14 (Sonoma) o posterior, Apple Silicon o Intel.
+- **Linux**: cualquier distribución de 64 bits con glibc en **`x64` o `arm64`** (Ubuntu/Debian, Fedora/RHEL, Arch y cualquier otra que traiga apt, dnf, pacman o flatpak).
+- Node.js 20.11+ (`brew install node` en macOS; el paquete de tu distribución o https://nodejs.org en Linux).
+- Una terminal compatible con el protocolo gráfico de Kitty para la vista de píxeles: **Ghostty, kitty, WezTerm, Konsole y Warp** en Linux; **Ghostty, kitty, WezTerm, iTerm2 y Rex** en macOS. En cualquier otra terminal degrada automáticamente a vista de texto/celdas.
+
+**Compilar desde código fuente** (ambas plataformas)
+
+- Toolchain de Rust (`rustup`; esta máquina compila con rustc 1.100, edition 2024).
+- El bundle de escritorio necesita además macOS con las herramientas de línea de comandos de Xcode para `codesign`.
+
+En **Ubuntu 24.04+** (o cualquier sistema con `kernel.apparmor_restrict_unprivileged_userns=1`) puede hacer falta habilitar una vez el perfil AppArmor de Pixel; `Scripts/install-cli.sh` lo detecta e imprime el comando exacto:
+`sudo bash ~/.curlbrew-cli/node_modules/@zenbu-labs/pixel/scripts/apparmor.sh`.
 
 ## Versión CLI (`curlbrew`)
 
-Curlbrew incluye una interfaz gráfica de terminal hecha con TypeScript, React 18 y [`@zenbu-labs/pixel`](https://www.npmjs.com/package/@zenbu-labs/pixel), conectada por NDJSON al mismo motor Rust `#![forbid(unsafe_code)]` (`crates/curlbrew-engine`) para conservar exactamente las mismas garantías de seguridad que la app de escritorio.
+Curlbrew incluye una interfaz gráfica de terminal hecha con TypeScript, **React 19** y [`@zenbu-labs/pixel` 0.4.32](https://www.npmjs.com/package/@zenbu-labs/pixel), conectada por NDJSON al mismo motor Rust `#![forbid(unsafe_code)]` (`crates/curlbrew-engine`) para conservar exactamente las mismas garantías de seguridad que la app de escritorio.
+
+Funciona en **macOS y Linux** (`x64` y `arm64`), muestra solo los gestores que la máquina tiene de verdad y eleva los gestores del sistema sin quedarse nunca esperando una contraseña.
 
 ### Instalar el CLI
 
@@ -37,18 +54,31 @@ cd curl-brew
 
 Compila `curlbrew-engine` (release) y `cli/`, los instala en `~/.curlbrew-cli` y crea el enlace `~/.local/bin/curlbrew` sin necesidad de `sudo`. Para desinstalarlo: `./Scripts/install-cli.sh --uninstall`.
 
+Opciones y variables útiles:
+
+- `--skip-engine` instala solo el CLI; `--skip-build` reutiliza un `cli/dist` ya compilado.
+- `CURLBREW_SKIP_PIXEL_DOWNLOAD=1` exporta `PIXEL_SKIP_DOWNLOAD=1` durante `npm ci` (sin descargar el runtime de Electron), que es lo que usan CI y las compilaciones de documentación.
+- En Linux el instalador imprime las pistas de instalación de Node para `apt`/`dnf`/`pacman` y la nota de AppArmor descrita arriba.
+
 ### Uso del CLI
 
 ```bash
 curlbrew              # interfaz gráfica interactiva en terminal
-curlbrew --demo       # catálogo de ejemplo; no lee ni modifica nada
+curlbrew --demo       # catálogo de ejemplo macOS; no lee ni modifica nada
+curlbrew --demo-linux # catálogo de ejemplo Linux (apt, Flatpak, npm, cargo); no toca nada
 curlbrew --dry-run    # inventario real; simula sin ejecutar comandos
 curlbrew --plain      # resumen en texto plano de gestores, updates y curl
 curlbrew --json       # inventario y actualizaciones en JSON
 curlbrew --export     # manifiesto JSON determinista con inventario y comandos de reinstalación seguros
 ```
 
-`--export` incluye gestores y paquetes ordenados, instaladores oficiales detectados y comandos de reinstalación sin shell (por ejemplo `brew install --formula -- jq`, `npm install --global -- <pkg>` o `cargo install --locked -- <tool>`). Omite nombres inseguros y cualquier paquete con resumen `Origen: …` (instalaciones locales o git de Cargo), para no reinstalar por nombre algo que no vino del registro.
+`--export` incluye gestores y paquetes ordenados, instaladores oficiales detectados y comandos de reinstalación sin shell (por ejemplo `brew install --formula -- jq`, `apt install -y -- htop`, `dnf install -y -- htop`, `pacman -S --noconfirm -- htop`, `flatpak install --user -y flathub org.mozilla.firefox`, `npm install --global -- <pkg>` o `cargo install --locked -- <tool>`). Omite nombres inseguros y cualquier paquete con resumen `Origen: …` (instalaciones locales o git de Cargo), para no reinstalar por nombre algo que no vino del registro.
+
+### Gestores del sistema en Linux
+
+`apt`, `dnf` y `pacman` necesitan root, así que sus comandos se planifican como `[sudo, "-n", …]` salvo que Curlbrew ya corra como root (se detecta con `nix::unistd::Uid::effective()`, sin `unsafe`). `-n` nunca pregunta: si la credencial caducó, el fallo es inmediato y el CLI ofrece **`sudo -v`** como primer comando sugerido en la caja de error copiable — ejecútalo una vez y vuelve a pulsar `u`. `flatpak` nunca usa `sudo`: las instalaciones de usuario van con `--user` y las de sistema abren el diálogo de polkit.
+
+Arch prohíbe las actualizaciones parciales, así que `pacman` se niega a actualizar un solo paquete; usa **Actualizar todo**, que siempre es un único `pacman -Syu --noconfirm`. apt, dnf, pacman y flatpak además convierten todo el lote en una sola transacción.
 
 ### Atajos del CLI
 
@@ -120,9 +150,9 @@ make engine   # compila curlbrew-engine en release (backend NDJSON del CLI)
 make app      # compila y firma Curlbrew.app
 make snap     # regenera las capturas headless de la UI
 
-cd cli && npm install && npm run build && npm test
+cd cli && PIXEL_SKIP_DOWNLOAD=1 npm ci --no-audit --no-fund && npm run build && npm test
 
-open Curlbrew.app
+open Curlbrew.app   # solo macOS
 ```
 
 Las compilaciones usan siempre un `CARGO_TARGET_DIR` bajo `/tmp` (el Makefile usa `/tmp/curlbrew-build` por defecto). La carpeta del proyecto puede vivir en un volumen que estampa metadatos Finder sobre los directorios de build, y `codesign` rechaza bundles que se queden ahí; `/tmp` es un volumen normal y además evita que varios checkouts en paralelo peleen por un mismo target.
@@ -135,13 +165,17 @@ La ventana incluye selector de tema **Sistema / Claro / Oscuro** en la barra sup
 
 ## Qué administra
 
-| Gestor | Inventario | Buscar / instalar / quitar / actualizar |
-| --- | --- | --- |
-| Homebrew | fórmulas y casks | sí, vía `brew` con argumentos, sin shell |
-| npm | paquetes globales | sí |
-| pnpm | paquetes globales | sí. En conversación, "pmp" es pnpm |
-| bun | `~/.bun/install/global/package.json` | sí, siempre con `--global` |
-| cargo | herramientas instaladas con `cargo install --list` (`PackageKind::Tool`) | sí: `cargo install --locked -- <name>` y `cargo uninstall -- <name>`. Actualizaciones vía índice sparse oficial `https://index.crates.io`, con bloqueo de dependency confusion en locales/git |
+| Gestor | Plataforma | Inventario | Buscar / instalar / quitar / actualizar |
+| --- | --- | --- | --- |
+| Homebrew | macOS, Linux (Linuxbrew) | fórmulas y casks; **solo fórmulas** en Linux, donde no hay casks | sí, vía `brew` con argumentos, sin shell |
+| apt | Debian, Ubuntu | `dpkg-query -W` limitado a `apt-mark showmanual` (`PackageKind::SystemPackage`) | sí, `sudo -n apt install/remove/upgrade`, `apt-cache search/show` |
+| dnf | Fedora, RHEL | `dnf repoquery --userinstalled` (`PackageKind::SystemPackage`) | sí, `sudo -n dnf install/remove/upgrade`, `dnf search`, `rpm -qi` |
+| pacman | Arch | `pacman -Qe` con los paquetes explícitos (`PackageKind::SystemPackage`) | sí, `sudo -n pacman -S/-R`; actualizar siempre es `pacman -Syu` |
+| flatpak | Linux | `flatpak list --app` con la instalación `user`/`system` (`PackageKind::Flatpak`) | sí, sin `sudo`: `--user` para usuario, polkit para sistema |
+| npm | macOS, Linux | paquetes globales | sí |
+| pnpm | macOS, Linux | paquetes globales | sí. En conversación, "pmp" es pnpm |
+| bun | macOS, Linux | `~/.bun/install/global/package.json` | sí, siempre con `--global` |
+| cargo | macOS, Linux | herramientas instaladas con `cargo install --list` (`PackageKind::Tool`) | sí: `cargo install --locked -- <name>` y `cargo uninstall -- <name>`. Actualizaciones vía índice sparse oficial `https://index.crates.io`, con bloqueo de dependency confusion en locales/git |
 
 Los instaladores por `curl` solo corren si el texto coincide con la allowlist de `CurlCatalog`. Eso incluye Magpie (`curl -fsSL https://usemagpie.ai/install.sh | sh`): la app queda en `/Applications/magpie.app` o `~/Applications/magpie.app`, y el comando en `~/.local/bin/magpie`. Quitarla usa el mismo script con `--uninstall` y deja `~/.config/magpie` en su sitio. La allowlist incluye además **Starship** (`curl -sS https://starship.rs/install.sh | sh`), **mise** (`curl https://mise.run | sh`) y **Zed** (`curl -f https://zed.dev/install.sh | sh`), cada uno con sus rutas de sonda y documentación oficial.
 
@@ -168,7 +202,7 @@ Nada corre a ciegas:
 - Todo el workspace compila con `#![forbid(unsafe_code)]`: cero `unsafe`, en todos los crates.
 - Los comandos se construyen como `argv`, sin `zsh -c`. `ProcessCommandRunner` se niega a lanzar un shell y jamás interpreta un nombre de paquete como tal.
 - Los comandos de gestores corren dentro de un directorio privado `0700` del usuario, para que una herramienta que suba buscando `package.json` o `.npmrc` no llegue a tu proyecto.
-- Los instaladores por `curl` pasan por `AllowlistedShellRunner`, que solo acepta las líneas exactas de `CurlCatalog`; cualquier otro script se rechaza antes de lanzarlo.
+- Los instaladores por `curl` pasan por `AllowlistedShellRunner`, que solo acepta las líneas exactas de `CurlCatalog` con `/bin/zsh`, `/bin/bash` o `/bin/sh` y `-lc` (`default_shell()` elige por SO); cualquier otro script, otro intérprete o argumentos de más se rechazan antes de lanzarlo.
 - Antes de correr, una hoja de confirmación obligatoria muestra el comando completo, con opción de copiarlo.
 - Las operaciones se pueden **detener**; el registro de abajo muestra barras de progreso de descarga en vivo (en el log y en la UI) e incluye **Copiar** y **Limpiar**.
 - El feed de actualizaciones valida el payload de la release, el nombre del zip, su URL exacta y la identidad del bundle; el digest SHA-256, cuando existe, se comprueba antes de reemplazar la app.
@@ -178,14 +212,14 @@ Nada corre a ciegas:
 
 ```
 crates/
-  curlbrew-core/        modelos, localizador de binarios, ejecutor argv (PTY), orden, progreso, feed de updates
-  curlbrew-providers/    Homebrew, npm, pnpm, bun, cargo y el catálogo allowlist de instaladores curl
+  curlbrew-core/        modelos, localizador de binarios (rutas de macOS y Linux), ejecutor argv (PTY), orden, progreso, feed de updates
+  curlbrew-providers/    apt, dnf, pacman, flatpak, Homebrew, npm, pnpm, bun, cargo y el catálogo allowlist de instaladores curl
   curlbrew-engine/       motor NDJSON sobre stdin/stdout para exponer core + providers al CLI
   curlbrew-app/          interfaz de escritorio Rune y AppModel
-cli/                     CLI interactivo en TypeScript + React 18 + @zenbu-labs/pixel
+cli/                     CLI interactivo en TypeScript + React 19 + @zenbu-labs/pixel (macOS y Linux)
 Tests/Fixtures/          salida real de cada CLI, capturada
 Scripts/                 package-app.sh, package-dmg.sh, install-cli.sh
-.github/workflows/       release.yml publica una release al etiquetar vX.Y.Z
+.github/workflows/       release.yml publica una release al etiquetar vX.Y.Z; ci.yml corre Rust, CLI e instalador en ubuntu-latest más un trabajo macOS
 Resources/               icono de la app (`AppIcon.png`), logo incrustado (`AppLogo.png`) y fondo opcional (`AppBackground.png`)
 docs/                    planes de arquitectura, baseline Swift y pin de Rune
 Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
@@ -194,10 +228,10 @@ Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 | Módulo | Responsabilidad |
 | --- | --- |
 | `curlbrew-core` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `VersionText`, `BinaryLocator`, `ProcessCommandRunner` (PTY + `CancelToken`), `ProgressParser`, `AppUpdateFeed`, `UpgradeBatch` |
-| `curlbrew-providers` | un `PackageProvider` por gestor (incluido `CargoProvider`); `ProviderCatalog`; `CurlCatalog` con `AllowlistedShellRunner` para los instaladores oficiales |
+| `curlbrew-providers` | un `PackageProvider` por gestor (`AptProvider`, `DnfProvider`, `PacmanProvider`, `FlatpakProvider`, `HomebrewProvider`, npm/pnpm/bun/cargo); `ProviderCatalog::make_for_platform`; `CurlCatalog` con el `AllowlistedShellRunner` multi-shell |
 | `curlbrew-engine` | servidor NDJSON con re-planificación y verificación `expected_commands` en servidor (incluida `Action::UpgradeSelected`), progreso en vivo y `CancelToken` |
 | `curlbrew-app` | `RootView` (barra lateral), `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, `AppModel` (estado y operaciones) |
-| `cli/` | TUI en `@zenbu-labs/pixel` + React 18 (barra dot-matrix de progreso, multi-selección con `Espacio`/`m`/`M`, errores copiables, registro en vivo, `--demo`/`--dry-run`/`--plain`/`--json`/`--export`, comprobador de versión CLI) |
+| `cli/` | TUI en `@zenbu-labs/pixel` 0.4.32 + React 19 (barra dot-matrix de progreso, barra lateral según el SO, multi-selección con `Espacio`/`m`/`M`, errores copiables con `sudo -v`, registro en vivo, `--demo`/`--demo-linux`/`--dry-run`/`--plain`/`--json`/`--export`, comprobador de versión CLI) |
 
 El port a Rust se escribió 1:1 contra las fuentes Swift que siguen bajo `Sources/` como referencia; `docs/migration/baseline.md` captura la línea de partida. La arquitectura, el modelo de concurrencia y el plan de tests están documentados en [DOCUMENTATION.md](DOCUMENTATION.md).
 

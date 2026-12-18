@@ -2,6 +2,31 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.3.0] - 2026-12-18
+
+### Added
+- **Soporte Linux nativo en el CLI (`curlbrew`) para `x64` y `arm64`.** El paquete `cli/` pasa a `os: ["darwin", "linux"]` y `cpu: ["arm64", "x64"]`, migra a [`@zenbu-labs/pixel` 0.4.32](https://www.npmjs.com/package/@zenbu-labs/pixel) con **React 19** y el mismo motor NDJSON `#![forbid(unsafe_code)]`. Terminales probadas: Ghostty, kitty, WezTerm, Konsole y Warp en Linux; Ghostty, kitty, WezTerm, iTerm2 y Rex en macOS, con degradado automático a celdas cuando no hay protocolo gráfico.
+- **Cuatro proveedores nativos de Linux en el motor Rust.** `AptProvider` (`dpkg-query`, `apt list --upgradable`, `apt-cache`), `DnfProvider` (`dnf repoquery --userinstalled`, `dnf check-update`, `rpm -qi`), `PacmanProvider` (`pacman -Qe`, `checkupdates`) y `FlatpakProvider` (`flatpak list --app`, `remote-ls --updates`, `flatpak info`), con los nuevos `PackageKind::SystemPackage` y `PackageKind::Flatpak` y sus ids `apt`, `dnf`, `pacman`, `flatpak`. Todas las lecturas fuerzan `LC_ALL=C` / `LANG=C` para que el parseo no dependa del idioma del escritorio.
+- **`ProviderCatalog::make_for_platform`.** macOS conserva exactamente los cinco gestores de la 1.2.0; Linux anuncia solo los gestores realmente instalados (`apt`, `dnf`, `pacman`, `flatpak`, `brew`) seguidos de `npm`, `pnpm`, `bun` y `cargo`, así que ninguna máquina muestra un gestor que no existe.
+- **Sidebar dinámico por sistema operativo en el CLI.** `cli/src/core/categories.ts` añade `PROVIDER_IDS` canónico (nueve gestores), `defaultProviderIds`, `activeProviderIds` y `visibleSections`, y el store cruza el evento `hello` del motor para dibujar solo las secciones presentes. En macOS nunca aparece Arch; en Linux nunca aparece un gestor ausente.
+- **`curlbrew --demo-linux`.** Catálogo de ejemplo con `apt`, Flatpak, npm y cargo (12 + 3 + 8 + 2 paquetes) para previsualizar el CLI Linux desde cualquier máquina, junto a comandos `sudo -n` y `flatpak update` reales en `--plain`, `--json` y `--export`.
+- **Elevación no bloqueante `sudo -n` y sugerencia `sudo -v`.** `apt`, `dnf` y `pacman` se ejecutan como `[sudo, "-n", …]` cuando el proceso no es root, de modo que una credencial ausente falla al instante en lugar de colgar el motor. El CLI detecta ese fallo (`a password is required`, `terminal is required`) y ofrece `sudo -v` como primer comando sugerido para cachear la contraseña y reintentar.
+- **`BinaryLocator` alcanza las rutas de Linux.** Se añaden `/home/linuxbrew/.linuxbrew/bin`, `/home/linuxbrew/.linuxbrew/sbin`, `/usr/local/sbin`, `/usr/sbin`, `/sbin` y `~/.local/share/pnpm` al PATH fusionado.
+- **`Scripts/install-cli.sh` multiplataforma.** Mensajes de instalación de Node por sistema, detección de AppArmor en Ubuntu 24.04+ (o cuando `kernel.apparmor_restrict_unprivileged_userns=1`) con el comando exacto para habilitar el perfil de Pixel, y `CURLBREW_SKIP_PIXEL_DOWNLOAD` para instalaciones sin descargar el runtime de Electron.
+- **Integración continua en Linux.** Nuevo `.github/workflows/ci.yml` con tres trabajos: `rust-linux` (tests y clippy de `core`, `providers` y `engine` en `ubuntu-latest`), `cli-linux` (Node 22, `PIXEL_SKIP_DOWNLOAD=1 npm ci`, build, tests y validación del instalador) y `macos` (suite completa con `make test`, `make clippy` y el CLI).
+
+### Changed
+- **Linuxbrew sin casks.** `HomebrewProvider::with_casks(locator, runner, false)` no ejecuta `brew list --cask` ni `brew search --cask` y rechaza planificar casks, porque Linuxbrew no los tiene.
+- **`AllowlistedShellRunner` es multi-shell.** Acepta `/bin/zsh`, `/bin/bash` y `/bin/sh` con `-lc` (`default_shell()` elige por SO y degrada a `sh` si no hay `bash`), manteniendo la regla intacta: solo scripts byte-idénticos del `CurlCatalog`, una sola línea, sin argumentos extra.
+- **Transacciones atómicas en «Actualizar todo».** `apt`, `dnf`, `pacman` y `flatpak` sobrescriben `plan_upgrade_commands` para devolver **un solo** comando por lote, y el motor cuenta paquetes pendientes por separado de los comandos que ejecutará («Actualizar todo (N paquetes)» ya no confunde ambos números).
+- **`Flatpak` nunca pasa por `sudo`.** Instala con `flatpak install --user -y flathub <id>` y actualiza o desinstala con `--user` solo cuando la aplicación está en la instalación de usuario; el resto va a la instalación de sistema con diálogo polkit.
+- **La versión del workspace pasa a `1.3.0`** en `Cargo.toml`, `Cargo.lock`, `cli/package.json` y `cli/package-lock.json`.
+
+### Fixed
+- **Cancelar un `sudo` setuid-root ya no cuelga el motor.** `ProcessCommandRunner` detecta `EPERM` (`PermissionDenied`) al matar al hijo, informa `Finished(-15)` y abandona la supervisión en vez de esperar pipes que solo el proceso privilegiado puede cerrar; los hilos de lectura pasan de *scoped* a *detached* para que una cancelación nunca bloquee el hilo del motor.
+- **`warn_pixel_apparmor` se ejecuta después de `stage`.** El aviso comprobaba `$INSTALL_DIR/node_modules/@zenbu-labs/pixel/scripts/apparmor.sh` antes de que hubiera nada instalado, así que nunca aparecía; ahora corre en `main()` tras el *stage*, y también en actualizaciones con `--skip-build`.
+- **Pacman protege contra *partial upgrades*.** `plan_upgrade(Some(_))` devuelve `None` y el motor explica que Arch solo admite `pacman -Syu` completo; los paquetes `:arch` (`libc6:i386`) y los sufijos `.arch` de `dnf` se descartan o recortan antes de validar el nombre, sin relajar `PackageName::is_valid`.
+
 ## [1.2.0] - 2026-12-18
 
 ### Added

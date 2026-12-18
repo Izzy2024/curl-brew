@@ -102,6 +102,10 @@ install_engine() {
   return 0
 }
 
+#
+# Called from `main` *after* `stage`, never from `build_cli`: the probe looks at
+# $INSTALL_DIR/node_modules/@zenbu-labs/pixel, which only exists once the runtime dependencies
+# have been copied into the install (and `--skip-build` never builds them at all).
 warn_pixel_apparmor() {
   [ "$OS" = "Linux" ] || return 0
   local apparmor_script="$INSTALL_DIR/node_modules/@zenbu-labs/pixel/scripts/apparmor.sh"
@@ -141,7 +145,6 @@ build_cli() {
     cd "$CLI_DIR"
     npm run build
   ) || die "npm run build failed in cli/"
-  warn_pixel_apparmor
 }
 
 resolve_engine_binary() {
@@ -284,6 +287,10 @@ main() {
   stage "$engine_built"
   link
   smoke
+
+  # Now that the runtime dependencies live in $INSTALL_DIR, warn if Pixel needs its AppArmor
+  # profile. Runs on fresh installs and on `--skip-build` updates alike.
+  warn_pixel_apparmor
 
   say ""
   say "${GREEN}Done.${RESET} Run ${BOLD}curlbrew${RESET} for the interactive view."
