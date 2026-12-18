@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+      - name: Test cross-platform crates
+        run: cargo test -p curlbrew-core -p curlbrew-providers -p curlbrew-engine
+      - name: Clippy
+        run: cargo clippy -p curlbrew-core -p curlbrew-providers -p curlbrew-engine --all-targets -- -D warnings
+
+  cli-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Install CLI dependencies
+        working-directory: cli
+        env:
+          PIXEL_SKIP_DOWNLOAD: 1
+        run: npm ci --no-audit --no-fund
+      - name: Build and test CLI
+        working-directory: cli
+        run: npm run build && npm test
+      - name: Validate installer
+        run: bash -n Scripts/install-cli.sh && ./Scripts/install-cli.sh --help
+
+  macos:
+    runs-on: macos-15
+    env:
+      CARGO_TARGET_DIR: /tmp/curlbrew-cargo-target
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: make test
+      - name: Clippy
+        run: make clippy
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Build and test CLI
+        working-directory: cli
+        env:
+          PIXEL_SKIP_DOWNLOAD: 1
+        run: npm ci --no-audit --no-fund && npm run build && npm test

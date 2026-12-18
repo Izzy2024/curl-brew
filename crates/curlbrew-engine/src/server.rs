@@ -438,10 +438,11 @@ impl EngineServer {
             } => {
                 Self::validate_name(name)?;
                 let provider = self.provider_or_error(provider)?;
-                let package = self.resolve_installed(&provider.id(), *pkg_kind, name)?;
+                let provider_id = provider.id();
+                let package = self.resolve_installed(&provider_id, *pkg_kind, name)?;
                 let command = provider
                     .plan_upgrade(Some(&package))
-                    .ok_or_else(|| format!("no se puede planificar la actualización de {name}"))?;
+                    .ok_or_else(|| Self::upgrade_plan_error(&provider_id, name))?;
                 Ok(PlanData::single(
                     format!("Actualizar {name}"),
                     command,
@@ -490,7 +491,7 @@ impl EngineServer {
                         ));
                     }
                     let command = provider.plan_upgrade(Some(&package)).ok_or_else(|| {
-                        format!("no se puede planificar la actualización de {}", item.name)
+                        Self::upgrade_plan_error(&provider_id, &item.name)
                     })?;
                     steps.push(Step {
                         command,
@@ -508,29 +509,45 @@ impl EngineServer {
                 match provider {
                     Some(raw) => {
                         let provider = self.provider_or_error(raw)?;
-                        let steps = Self::upgrade_steps(provider, &cached);
+                        let (pending_count, steps) = Self::upgrade_steps(provider, &cached);
                         if steps.is_empty() {
                             return Err(format!(
                                 "no hay actualizaciones pendientes de {}",
                                 provider.display_name()
                             ));
                         }
+                        let title = if pending_count > 1 {
+                            format!(
+                                "Actualizar {} ({} paquetes)",
+                                provider.display_name(),
+                                pending_count
+                            )
+                        } else {
+                            format!("Actualizar {}", provider.display_name())
+                        };
                         Ok(PlanData {
-                            title: format!("Actualizar {}", provider.display_name()),
+                            title,
                             warning: Self::batch_warning(&steps),
                             steps,
                         })
                     }
                     None => {
+                        let mut total_packages = 0;
                         let mut steps = Vec::new();
                         for provider in &self.providers {
-                            steps.extend(Self::upgrade_steps(&**provider, &cached));
+                            let (pending_count, provider_steps) =
+                                Self::upgrade_steps(&**provider, &cached);
+                            if provider_steps.is_empty() {
+                                continue;
+                            }
+                            total_packages += pending_count;
+                            steps.extend(provider_steps);
                         }
                         if steps.is_empty() {
                             return Err("no hay actualizaciones pendientes".to_owned());
                         }
                         Ok(PlanData {
-                            title: format!("Actualizar todo ({} paquetes)", steps.len()),
+                            title: format!("Actualizar todo ({total_packages} paquetes)"),
                             warning: Self::batch_warning(&steps),
                             steps,
                         })
@@ -564,9 +581,11 @@ impl EngineServer {
 
     const CURL_REJECTED: &'static str = "ese instalador no está en la lista blanca";
 
-    /// One command per pending upgrade of `provider`, keeping a single failure from aborting the
-    /// rest.
-    fn upgrade_steps(provider: &dyn PackageProvider, upgrades: &[PackageUpgrade]) -> Vec<Step> {
+    /// Plan pending upgrades, keeping the package count separate from the command count.
+    fn upgrade_steps(
+        provider: &dyn PackageProvider,
+        upgrades: &[PackageUpgrade],
+    ) -> (usize, Vec<Step>) {
         let provider_id = provider.id();
         let mut pending: Vec<&PackageUpgrade> = upgrades
             .iter()
@@ -584,14 +603,24 @@ impl EngineServer {
                 )
             })
             .collect();
-        provider
+        let pending_count = packages.len();
+        let steps = provider
             .plan_upgrade_commands(&packages)
             .into_iter()
             .map(|command| Step {
                 command,
                 executor: Executor::Provider,
             })
-            .collect()
+            .collect();
+        (pending_count, steps)
+    }
+
+    fn upgrade_plan_error(provider_id: &ProviderId, name: &str) -> String {
+        if provider_id.as_str() == "pacman" {
+            "Pacman solo admite actualización completa del sistema (usa «Actualizar todo» / pacman -Syu) para evitar actualizaciones parciales".to_owned()
+        } else {
+            format!("no se puede planificar la actualización de {name}")
+        }
     }
 
     fn batch_warning(steps: &[Step]) -> Option<String> {

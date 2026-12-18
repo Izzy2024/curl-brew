@@ -16,7 +16,8 @@
 #     package.json
 #   ~/.local/bin/curlbrew -> ~/.curlbrew-cli/bin/curlbrew.cjs
 #
-# Env overrides: CURLBREW_HOME, CURLBREW_BIN_DIR, CARGO_TARGET_DIR.
+# Env overrides: CURLBREW_HOME, CURLBREW_BIN_DIR, CARGO_TARGET_DIR,
+# CURLBREW_SKIP_PIXEL_DOWNLOAD.
 
 set -euo pipefail
 
@@ -26,6 +27,7 @@ INSTALL_DIR="${CURLBREW_HOME:-$HOME/.curlbrew-cli}"
 BIN_DIR="${CURLBREW_BIN_DIR:-$HOME/.local/bin}"
 LINK="$BIN_DIR/curlbrew"
 TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/curlbrew-cargo-target}"
+OS="$(uname -s)"
 
 if [ -t 1 ]; then
   BOLD="$(printf '\033[1m')"
@@ -61,6 +63,8 @@ Environment:
   CURLBREW_HOME      install directory (default: ~/.curlbrew-cli)
   CURLBREW_BIN_DIR   symlink directory (default: ~/.local/bin)
   CARGO_TARGET_DIR   cargo target dir (default: /tmp/curlbrew-cargo-target)
+  CURLBREW_SKIP_PIXEL_DOWNLOAD=1
+                     export PIXEL_SKIP_DOWNLOAD=1 during npm dependency installation
 EOF
 }
 
@@ -69,12 +73,17 @@ node_major() {
 }
 
 check_prerequisites() {
-  command -v node >/dev/null 2>&1 || die "node is required (>= 20.11). Install it from https://nodejs.org or with: brew install node"
+  local install_hint="Install Node.js >= 20.11 from https://nodejs.org"
+  case "$OS" in
+    Darwin) install_hint="Install Node.js >= 20.11 with: brew install node" ;;
+    Linux) install_hint="Install Node.js >= 20.11 with apt, dnf or pacman, or from https://nodejs.org" ;;
+  esac
+  command -v node >/dev/null 2>&1 || die "node is required (>= 20.11). $install_hint"
   command -v npm >/dev/null 2>&1 || die "npm is required. It ships with Node.js."
   local major
   major="$(node_major)"
   if [ "${major:-0}" -lt 20 ]; then
-    die "node $(node -v 2>/dev/null) is too old; Curlbrew CLI needs >= 20.11"
+    die "node $(node -v 2>/dev/null) is too old; Curlbrew CLI needs >= 20.11. $install_hint"
   fi
 }
 
@@ -93,7 +102,31 @@ install_engine() {
   return 0
 }
 
+warn_pixel_apparmor() {
+  [ "$OS" = "Linux" ] || return 0
+  local apparmor_script="$INSTALL_DIR/node_modules/@zenbu-labs/pixel/scripts/apparmor.sh"
+  [ -f "$apparmor_script" ] || return 0
+
+  local ubuntu_2404_or_newer=0
+  if [ -r /etc/os-release ] && (
+    . /etc/os-release
+    version="${VERSION_ID:-0}"
+    [ "${ID:-}" = "ubuntu" ] && [ "${version%%.*}" -ge 24 ] 2>/dev/null
+  ); then
+    ubuntu_2404_or_newer=1
+  fi
+  local restrict_unprivileged_userns
+  restrict_unprivileged_userns="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true)"
+  if [ "$ubuntu_2404_or_newer" = "1" ] || [ "$restrict_unprivileged_userns" = "1" ]; then
+    warn "AppArmor may block Pixel on Ubuntu 24.04+ or when unprivileged user namespaces are restricted."
+    warn "If Pixel does not start, enable its profile with: sudo bash \"$apparmor_script\""
+  fi
+}
+
 build_cli() {
+  if [ "${CURLBREW_SKIP_PIXEL_DOWNLOAD:-0}" = "1" ]; then
+    export PIXEL_SKIP_DOWNLOAD=1
+  fi
   step "Installing CLI dependencies"
   (
     cd "$CLI_DIR"
@@ -108,6 +141,7 @@ build_cli() {
     cd "$CLI_DIR"
     npm run build
   ) || die "npm run build failed in cli/"
+  warn_pixel_apparmor
 }
 
 resolve_engine_binary() {
@@ -255,8 +289,11 @@ main() {
   say "${GREEN}Done.${RESET} Run ${BOLD}curlbrew${RESET} for the interactive view."
   say "  ${DIM}curlbrew --demo${RESET}        made-up catalog, changes nothing"
   say "  ${DIM}curlbrew --dry-run${RESET}     real inventory, nothing executed"
-  say "  ${DIM}curlbrew --plain${RESET}       text summary"
-  say "  ${DIM}curlbrew --json${RESET}        JSON inventory"
+  case "$OS" in
+    Darwin) say "  ${DIM}Terminales: Ghostty, kitty, WezTerm, iTerm2 y Rex.${RESET}" ;;
+    Linux) say "  ${DIM}Terminales: Ghostty, kitty, WezTerm, Konsole y Warp.${RESET}" ;;
+  esac
+  say "  ${DIM}Usa --plain, --json o --export en cualquier terminal o SSH.${RESET}"
 }
 
 main "$@"
