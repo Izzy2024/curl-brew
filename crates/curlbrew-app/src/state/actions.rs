@@ -4,6 +4,7 @@
 //! La regla de seguridad vive aquí: los `propose_*` solo rellenan [`AppState::pending`] y el
 //! único punto que corre comandos es [`AppState::start_execute`].
 
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use curlbrew_core::{
@@ -14,7 +15,36 @@ use rune::TextEdit;
 use crate::updater;
 
 use super::backend::{BgEvent, load_inventory, load_upgrades, wake};
-use super::{AppState, LOG_LIMIT, LogLine, Section, StatusNotice};
+use super::{AppState, InstallerFilter, LOG_LIMIT, LogLine, Section, StatusNotice};
+
+pub(crate) fn valid_web_url(url: &str) -> bool {
+    if url
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    !host.is_empty()
+        && !host.starts_with(':')
+        && host.chars().any(|character| character.is_alphanumeric())
+}
+
+fn valid_finder_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.starts_with('/')
+        && !path
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
+        && !path.split('/').any(|segment| segment == "..")
+}
 
 impl AppState {
     // --- navegación --------------------------------------------------------------
@@ -29,6 +59,8 @@ impl AppState {
         self.section = section;
         self.query = TextEdit::new("");
         self.kind_filter = PackageKindFilter::All;
+        self.installer_query = TextEdit::new("");
+        self.installer_filter = InstallerFilter::All;
         if leaving_provider {
             self.upgrades_only = false;
         }
@@ -144,7 +176,7 @@ impl AppState {
     pub fn toggle_background(&mut self) {
         self.show_background = !self.show_background;
         let saved = if self.autoload {
-            super::save_show_background(&self.home, self.show_background)
+            super::save_preferences(&self.home, self.show_background, self.theme_mode)
         } else {
             true
         };
@@ -162,6 +194,74 @@ impl AppState {
             },
             !saved,
         );
+    }
+
+    /// Cambia entre sistema, claro y oscuro, persistiendo la elección en producción.
+    pub fn cycle_theme(&mut self) {
+        self.theme_mode = self.theme_mode.next();
+        let saved = if self.autoload {
+            super::save_preferences(&self.home, self.show_background, self.theme_mode)
+        } else {
+            true
+        };
+        let label = self.theme_mode.label();
+        self.show_notice(
+            if saved {
+                format!("Tema: {label}")
+            } else {
+                format!("Tema: {label}. No se pudo guardar la preferencia")
+            },
+            !saved,
+        );
+    }
+
+    /// Abre una dirección HTTP(S) con el selector de macOS, nunca con un shell.
+    pub fn open_web(&mut self, url: &str) {
+        let trimmed = url.trim();
+        if !valid_web_url(trimmed) {
+            self.show_notice("La dirección web no es válida", true);
+            return;
+        }
+        if !self.autoload {
+            self.show_notice(format!("Vista previa: abriría {trimmed}"), false);
+            return;
+        }
+        let spawned = Command::new("/usr/bin/open")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(_) => self.show_notice(format!("Abriendo {trimmed}"), false),
+            Err(_) => self.show_notice("No se pudo abrir la dirección web", true),
+        }
+    }
+
+    /// Revela una ruta absoluta en Finder sin interpretar sus segmentos como comandos.
+    pub fn reveal_in_finder(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if !valid_finder_path(trimmed) {
+            self.show_notice("La ruta no es válida", true);
+            return;
+        }
+        if !self.autoload {
+            self.show_notice(
+                format!("Vista previa: mostraría {trimmed} en Finder"),
+                false,
+            );
+            return;
+        }
+        let spawned = Command::new("/usr/bin/open")
+            .args(["-R", trimmed])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(_) => self.show_notice(format!("Mostrando {trimmed} en Finder"), false),
+            Err(_) => self.show_notice("No se pudo mostrar la ruta en Finder", true),
+        }
     }
 
     // --- registro ----------------------------------------------------------------

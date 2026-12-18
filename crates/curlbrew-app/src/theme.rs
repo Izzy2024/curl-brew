@@ -80,11 +80,6 @@ pub fn kit(dark: bool) -> Kit {
     k
 }
 
-/// `true` cuando la escena fuerza un modo de apariencia.
-pub fn resolve_dark(force: Option<bool>, system_dark: bool) -> bool {
-    force.unwrap_or(system_dark)
-}
-
 // --- Iconos -------------------------------------------------------------------------------
 
 macro_rules! icon {
@@ -192,6 +187,22 @@ icon!(
     BACKGROUND,
     "curlbrew-background",
     r#"<rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.2" fill="none"/><circle cx="5.7" cy="6.2" r="1.1" fill="currentColor"/><path d="M3.2 11.4 6.5 8.1l2.2 2.2 1.7-1.7 2.4 2.8" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+
+icon!(
+    THEME,
+    "curlbrew-theme",
+    r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor"/>"#
+);
+icon!(
+    EXTERNAL,
+    "curlbrew-external",
+    r#"<path d="M9.5 2.5h4v4M13.5 2.5 8 8" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 9.5v3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round"/>"#
+);
+icon!(
+    FOLDER,
+    "curlbrew-folder",
+    r#"<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>"#
 );
 
 /// Icono del gestor a partir de su identificador, con `cube` para gestores desconocidos.
