@@ -18,7 +18,15 @@ export interface ArrangeOptions {
 }
 
 /** Kind filters in the order the interface cycles them. */
-export const KIND_CYCLE: KindFilter[] = ["all", "formula", "cask", "globalPackage", "tool"];
+export const KIND_CYCLE: KindFilter[] = [
+  "all",
+  "formula",
+  "cask",
+  "globalPackage",
+  "tool",
+  "systemPackage",
+  "flatpak",
+];
 
 /** Applies query, updates-only filter, kind filter and the requested sort. */
 export function arrangePackages(
@@ -112,7 +120,14 @@ function byName(left: InstalledPackage, right: InstalledPackage): number {
 
 /** Kinds present in the list, in the order the filters are shown. */
 export function availableKinds(packages: readonly InstalledPackage[]): PackageKind[] {
-  const order: PackageKind[] = ["formula", "cask", "globalPackage", "tool"];
+  const order: PackageKind[] = [
+    "formula",
+    "cask",
+    "globalPackage",
+    "tool",
+    "systemPackage",
+    "flatpak",
+  ];
   return order.filter((kind) => packages.some((pkg) => pkg.kind === kind));
 }
 

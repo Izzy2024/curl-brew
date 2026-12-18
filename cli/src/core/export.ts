@@ -35,7 +35,14 @@ export interface ExportManifest {
   reinstallCommands: string[];
 }
 
-const KIND_ORDER: readonly PackageKind[] = ["formula", "cask", "globalPackage", "tool"];
+const KIND_ORDER: readonly PackageKind[] = [
+  "formula",
+  "cask",
+  "globalPackage",
+  "tool",
+  "systemPackage",
+  "flatpak",
+];
 
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -80,6 +87,14 @@ function reinstallCommand(pkg: InstalledPackage): string | null {
       if (pkg.kind === "formula") return `brew install --formula -- ${pkg.name}`;
       if (pkg.kind === "cask") return `brew install --cask -- ${pkg.name}`;
       return null;
+    case "apt":
+      return `sudo apt install -y -- ${pkg.name}`;
+    case "dnf":
+      return `sudo dnf install -y -- ${pkg.name}`;
+    case "pacman":
+      return `sudo pacman -S --noconfirm -- ${pkg.name}`;
+    case "flatpak":
+      return `flatpak install --user -y flathub ${pkg.name}`;
     case "npm":
       return `npm install --global -- ${pkg.name}`;
     case "pnpm":

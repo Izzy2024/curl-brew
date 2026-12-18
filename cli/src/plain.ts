@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { PROVIDER_IDS, SECTION } from "./core/categories";
+import { PROVIDER_IDS, SECTION, activeProviderIds } from "./core/categories";
 import { createDemoClient } from "./core/demo";
 import { createEngineClient } from "./core/engine";
 import { formatExportJson } from "./core/export";
@@ -34,12 +34,15 @@ const PACKAGE_VERSION = (() => {
 
 /** Text and JSON output for terminals without graphics and for scripts. */
 export async function runPlain(args: string[]): Promise<void> {
-  const demo = args.includes("--demo");
+  const demoLinux = args.includes("--demo-linux");
+  const demo = args.includes("--demo") || demoLinux;
   const json = args.includes("--json");
   const exportMode = args.includes("--export");
   const dryRun = args.includes("--dry-run");
   const live = process.stderr.isTTY === true && !json && !exportMode;
-  const client = demo ? createDemoClient() : createEngineClient();
+  const client = demo
+    ? createDemoClient(demoLinux ? { platform: "linux" } : {})
+    : createEngineClient();
   const scan: ScanSnapshot = emptyScanSnapshot();
   scan.phase = "scanning";
 
@@ -88,6 +91,11 @@ export async function runPlain(args: string[]): Promise<void> {
 /** Folds one engine event into the snapshot. */
 function collect(scan: ScanSnapshot, event: EngineEvent): void {
   switch (event.event) {
+    case "hello":
+      // The engine says which managers this machine has, so a Mac never prints
+      // apt/dnf/pacman/flatpak as missing and a Linux box lists what it has.
+      scan.providers = PROVIDER_IDS.filter((id) => event.providers.includes(id));
+      return;
     case "scan_progress":
       scan.stage = event.stage;
       scan.current = event.current;
@@ -158,7 +166,8 @@ function managerStatus(scan: ScanSnapshot, provider: ProviderId): string {
 }
 
 function toJson(scan: ScanSnapshot, demo: boolean, dryRun: boolean): string {
-  const managers = PROVIDER_IDS.map((provider) => {
+  const active = activeProviderIds(scan);
+  const managers = active.map((provider) => {
     const snapshot = scan.snapshots[provider] ?? null;
     return {
       id: provider,
@@ -173,7 +182,7 @@ function toJson(scan: ScanSnapshot, demo: boolean, dryRun: boolean): string {
   });
 
   const packages: Record<string, unknown[]> = {};
-  for (const provider of PROVIDER_IDS) {
+  for (const provider of active) {
     packages[provider] = scan.packages[provider] ?? [];
   }
 
@@ -206,7 +215,7 @@ function toText(scan: ScanSnapshot, demo: boolean, dryRun: boolean): string {
   const lines: string[] = [];
   const installed = packageCount(scan);
   const updates = Object.values(scan.upgrades);
-  const managers = PROVIDER_IDS.filter((provider) => scan.snapshots[provider]);
+  const managers = activeProviderIds(scan).filter((provider) => scan.snapshots[provider]);
   const tools = scan.installers.filter((entry) => entry.installed);
 
   lines.push(

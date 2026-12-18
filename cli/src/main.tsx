@@ -5,9 +5,12 @@ import { App } from "./ui/app";
 import { Store } from "./ui/store";
 
 const args = process.argv.slice(2);
-const demo = args.includes("--demo");
+const demoLinux = args.includes("--demo-linux");
+const demo = args.includes("--demo") || demoLinux;
 const dryRun = args.includes("--dry-run");
-const backend = demo ? createDemoClient() : createEngineClient();
+const backend = demo
+    ? createDemoClient(demoLinux ? { platform: "linux" } : {})
+    : createEngineClient();
 const store = new Store({ backend, demo, dryRun });
 
 const quit = () => {

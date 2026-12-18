@@ -13,6 +13,7 @@ import {
     type KindFilter,
     type LogEntry,
     type PackageDetails,
+    type PackageKind,
     type PackageUpgrade,
     type PlanResult,
     type ProviderId,
@@ -21,7 +22,7 @@ import {
     type SectionId,
     type SortMode,
 } from "../core/types";
-import { PROVIDER_IDS, SECTION, SECTIONS } from "../core/categories";
+import { PROVIDER_IDS, SECTION, activeProviderIds, visibleSections } from "../core/categories";
 import { arrangePackages, findUpgradeFor } from "../core/ordering";
 import { truncate } from "../core/format";
 import { checkCliUpdate, type CliReleaseInfo } from "../core/self_update";
@@ -145,8 +146,24 @@ interface ExecuteHandle {
 }
 
 const SORTS: SortMode[] = ["updatesFirst", "name", "version"];
-const KIND_ORDER = ["formula", "cask", "globalPackage", "tool"];
+const KIND_ORDER: PackageKind[] = [
+    "formula",
+    "cask",
+    "globalPackage",
+    "tool",
+    "systemPackage",
+    "flatpak",
+];
 const GREEN_RGB: [number, number, number] = [74, 222, 128];
+
+/**
+ * How a URL is handed to the desktop: `open` on macOS, `xdg-open` on Linux.
+ *
+ * Pure and exported so the choice is testable without spawning anything.
+ */
+export function openCommandForPlatform(platform: string = process.platform): string {
+    return platform === "darwin" ? "open" : "xdg-open";
+}
 
 function isProvider(id: SectionId): id is ProviderId {
     return PROVIDER_IDS.includes(id as ProviderId);
@@ -159,6 +176,9 @@ function message(e: unknown): string {
 /**
  * Extracts backtick-quoted commands (like `brew trust --cask ...`) from error text,
  * mirroring `extract_suggested_commands` in Curlbrew desktop (`overview.rs`).
+ *
+ * A `sudo -n` failure (the engine never prompts, so a password request arrives as
+ * an error) gets `sudo -v` first, so the user can cache the credential and retry.
  */
 export function extractSuggestedCommands(error: string): string[] {
     const commands: string[] = [];
@@ -181,7 +201,19 @@ export function extractSuggestedCommands(error: string): string[] {
         }
         rest = after.slice(end + 1);
     }
+    if (needsSudoCredential(error)) commands.unshift("sudo -v");
     return commands.slice(0, 2);
+}
+
+/** True when the error text is `sudo -n` refusing to run without a password. */
+export function needsSudoCredential(error: string): boolean {
+    const lower = error.toLowerCase();
+    return (
+        lower.includes("a password is required") ||
+        lower.includes("password is required") ||
+        lower.includes("terminal is required") ||
+        lower.includes("sudo: a password")
+    );
 }
 
 function pkgFromUpgrade(u: PackageUpgrade): InstalledPackage {
@@ -322,11 +354,22 @@ export class Store {
     private onScanEvent(event: EngineEvent) {
         const scan = this.state.scan;
         switch (event.event) {
+            case "hello": {
+                // The engine announces the managers this machine has; keep only the
+                // ones this build knows about, in canonical order.
+                const providers = PROVIDER_IDS.filter((id) => event.providers.includes(id));
+                this.set({ scan: { ...scan, providers } });
+                break;
+            }
             case "scan_progress": {
                 let step = this.state.scanStep;
                 if (event.stage === "providers") {
-                    const idx = PROVIDER_IDS.indexOf(event.current as ProviderId);
-                    step = idx >= 0 ? 0.1 + (idx / PROVIDER_IDS.length) * 0.5 : Math.min(0.6, step + 0.1);
+                    const managers = activeProviderIds(this.state.scan);
+                    const idx = managers.indexOf(event.current as ProviderId);
+                    step =
+                        idx >= 0
+                            ? 0.1 + (idx / Math.max(1, managers.length)) * 0.5
+                            : Math.min(0.6, step + 0.1);
                 } else if (event.stage === "installers") {
                     step = 0.72;
                 } else if (event.stage === "upgrades") {
@@ -362,10 +405,19 @@ export class Store {
             }
             case "scan_done": {
                 const updates = Object.keys(scan.upgrades).length;
-                const selected = this.firstScan ? (updates > 0 ? "overview" : "homebrew") : this.state.selected;
+                const finished: ScanSnapshot = { ...scan, phase: "done", current: null };
+                // A manager that is not on this machine cannot stay selected.
+                const sections = visibleSections(finished).map((section) => section.id);
+                const fallback = activeProviderIds(finished)[0] ?? "homebrew";
+                let selected = this.state.selected;
+                if (this.firstScan) {
+                    selected = updates > 0 ? "overview" : fallback;
+                } else if (!sections.includes(selected)) {
+                    selected = "overview";
+                }
                 this.firstScan = false;
                 this.set({
-                    scan: { ...scan, phase: "done", current: null },
+                    scan: finished,
                     scanStep: 1,
                     selected,
                     row: 0,
@@ -409,9 +461,10 @@ export class Store {
     }
 
     moveSection(delta: number) {
-        const index = SECTIONS.findIndex((s) => s.id === this.state.selected);
-        const next = SECTIONS[Math.max(0, Math.min(SECTIONS.length - 1, index + delta))];
-        this.select(next.id, "sidebar");
+        const sections = visibleSections(this.state.scan);
+        const index = sections.findIndex((s) => s.id === this.state.selected);
+        const next = sections[Math.max(0, Math.min(sections.length - 1, index + delta))];
+        if (next) this.select(next.id, "sidebar");
     }
 
     setPane(pane: "sidebar" | "list") {
@@ -419,23 +472,42 @@ export class Store {
         if (pane !== this.state.pane) this.set({ pane });
     }
 
-    /** What the right pane lists right now, in draw order. */
+    /** What the right pane lists right now, in draw order, capped at `MAX_ROWS`. */
     entries(state: StoreState = this.state): RowItem[] {
+        return this.entriesInfo(state).rows;
+    }
+
+    /**
+     * The drawn rows plus how many the list holds: the pane shows at most
+     * `MAX_ROWS`, so the interface can say "Mostrando 150 de N" instead of
+     * silently hiding the rest.
+     */
+    entriesInfo(state: StoreState = this.state): { rows: RowItem[]; total: number; hidden: number } {
+        const all = this.allEntries(state);
+        const rows = all.slice(0, MAX_ROWS);
+        return { rows, total: all.length, hidden: Math.max(0, all.length - rows.length) };
+    }
+
+    /** Rows still hidden behind `MAX_ROWS` for the current section. */
+    hiddenRowCount(state: StoreState = this.state): number {
+        return this.entriesInfo(state).hidden;
+    }
+
+    /** Every row of the current section, before the `MAX_ROWS` cut. */
+    private allEntries(state: StoreState): RowItem[] {
         const { scan, selected } = state;
         if (selected === "overview") {
             const order = new Map(PROVIDER_IDS.map((id) => [id, PROVIDER_IDS.indexOf(id)]));
             const q = state.filter.trim().toLowerCase();
             return Object.values(scan.upgrades)
                 .filter((u) => q.length === 0 || u.name.toLowerCase().includes(q) || u.provider.toLowerCase().includes(q))
-                .sort((a, b) => (order.get(a.provider) ?? 9) - (order.get(b.provider) ?? 9) || a.name.localeCompare(b.name))
-                .slice(0, MAX_ROWS)
+                .sort((a, b) => (order.get(a.provider) ?? 99) - (order.get(b.provider) ?? 99) || a.name.localeCompare(b.name))
                 .map((upgrade) => ({ kind: "upgrade" as const, upgrade }));
         }
         if (selected === "installers") {
             const query = state.filter.trim().toLowerCase();
             return scan.installers
                 .filter((i) => query.length === 0 || i.name.toLowerCase().includes(query) || i.summary.toLowerCase().includes(query))
-                .slice(0, MAX_ROWS)
                 .map((installer) => ({ kind: "installer" as const, installer }));
         }
         const arranged = arrangePackages(scan.packages[selected] ?? [], scan.upgrades, {
@@ -444,7 +516,7 @@ export class Store {
             kindFilter: state.kindFilter,
             sort: state.sort,
         });
-        return arranged.slice(0, MAX_ROWS).map((pkg) => ({ kind: "package" as const, pkg }));
+        return arranged.map((pkg) => ({ kind: "package" as const, pkg }));
     }
 
     moveRow(delta: number) {
@@ -1124,7 +1196,7 @@ export class Store {
             this.set({ note: `Demo: abriría ${url}` });
             return;
         }
-        const child = spawn("open", [url], { stdio: "ignore", detached: true });
+        const child = spawn(openCommandForPlatform(), [url], { stdio: "ignore", detached: true });
         child.unref();
         this.set({ note: `Abriendo ${url}` });
     }
@@ -1166,7 +1238,7 @@ export class Store {
             this.set({ note: `Demo: abriría ${release.notesUrl}` });
             return;
         }
-        const child = spawn("open", [release.notesUrl], { stdio: "ignore", detached: true });
+        const child = spawn(openCommandForPlatform(), [release.notesUrl], { stdio: "ignore", detached: true });
         child.unref();
         this.set({ note: `Abriendo release v${release.version} en el navegador.` });
     }

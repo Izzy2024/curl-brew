@@ -12,13 +12,45 @@
  */
 
 /** Sidebar sections, in display order. */
-export type SectionId = "overview" | "homebrew" | "npm" | "pnpm" | "bun" | "cargo" | "installers";
+export type SectionId =
+  | "overview"
+  | "apt"
+  | "dnf"
+  | "pacman"
+  | "flatpak"
+  | "homebrew"
+  | "npm"
+  | "pnpm"
+  | "bun"
+  | "cargo"
+  | "installers";
 
-/** Package managers the engine can inventory. */
-export type ProviderId = "homebrew" | "npm" | "pnpm" | "bun" | "cargo";
+/**
+ * Package managers the engine can inventory.
+ *
+ * `homebrew`, `npm`, `pnpm`, `bun` and `cargo` exist on macOS and Linux; `apt`,
+ * `dnf`, `pacman` and `flatpak` only on Linux distributions. Which ones a machine
+ * actually has arrives in the engine's `hello` event (`ScanSnapshot.providers`).
+ */
+export type ProviderId =
+  | "apt"
+  | "dnf"
+  | "pacman"
+  | "flatpak"
+  | "homebrew"
+  | "npm"
+  | "pnpm"
+  | "bun"
+  | "cargo";
 
 /** Package kinds, matching `curlbrew-core`'s serde `rename_all = "camelCase"`. */
-export type PackageKind = "formula" | "cask" | "globalPackage" | "tool";
+export type PackageKind =
+  | "formula"
+  | "cask"
+  | "globalPackage"
+  | "tool"
+  | "systemPackage"
+  | "flatpak";
 
 /** Ordering of the installed list, matching `curlbrew-core`'s `PackageSort`. */
 export type SortMode = "updatesFirst" | "name" | "version";
@@ -144,6 +176,12 @@ export type ActionSpec =
 /** Everything a scan collected, incrementally. */
 export interface ScanSnapshot {
   phase: "idle" | "scanning" | "done";
+  /**
+   * Managers this machine actually has, as announced by the engine's `hello`
+   * event (or deduced from the snapshots already received). Absent while the
+   * scan has not said anything yet.
+   */
+  providers?: ProviderId[];
   stage: "providers" | "installers" | "upgrades" | null;
   current: string | null;
   snapshots: Partial<Record<ProviderId, ProviderSnapshot>>;

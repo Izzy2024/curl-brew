@@ -1,10 +1,15 @@
 {
   "name": "curlbrew",
   "version": "1.2.0",
-  "description": "See what your Mac's package managers have installed, find what is out of date, and update or remove it from the terminal.",
+  "description": "See what your Mac's or Linux machine's package managers have installed, find what is out of date, and update or remove it from the terminal.",
   "keywords": [
     "macos",
+    "linux",
     "homebrew",
+    "apt",
+    "dnf",
+    "pacman",
+    "flatpak",
     "npm",
     "pnpm",
     "bun",
@@ -40,12 +45,12 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@zenbu-labs/pixel": "0.2.24",
-    "react": "^18.3.1"
+    "@zenbu-labs/pixel": "0.4.32",
+    "react": "^19.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/react": "^18.3.0",
+    "@types/react": "^19.2.0",
     "typescript": "^5.5.0"
   },
   "trustedDependencies": [
@@ -58,7 +63,8 @@
     "node": ">=20.11"
   },
   "os": [
-    "darwin"
+    "darwin",
+    "linux"
   ],
   "cpu": [
     "arm64",
