@@ -16,6 +16,7 @@ impl ProviderId {
     pub const NPM: &'static str = "npm";
     pub const PNPM: &'static str = "pnpm";
     pub const BUN: &'static str = "bun";
+    pub const CARGO: &'static str = "cargo";
 
     pub fn new(raw: impl Into<String>) -> Self {
         Self(raw.into())
@@ -35,6 +36,10 @@ impl ProviderId {
 
     pub fn bun() -> Self {
         Self::new(Self::BUN)
+    }
+
+    pub fn cargo() -> Self {
+        Self::new(Self::CARGO)
     }
 
     pub fn as_str(&self) -> &str {

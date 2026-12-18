@@ -9,8 +9,9 @@ use curlbrew_core::{
     ProviderFailure, ProviderId, Script, ScriptedRunner, StaticLocator,
 };
 use curlbrew_providers::{
-    AllowlistedShellRunner, BunProvider, CommandText, CurlCatalog, CurlPresence, DependencyJSON,
-    HomebrewJSON, HomebrewList, HomebrewProvider, JSUpgrades, NpmProvider, RegistrySearch,
+    AllowlistedShellRunner, BunProvider, CargoProvider, CommandText, CurlCatalog, CurlPresence,
+    DependencyJSON, HomebrewJSON, HomebrewList, HomebrewProvider, JSUpgrades, NpmProvider,
+    RegistrySearch,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -956,7 +957,488 @@ fn registry_search_runs_curl_with_a_percent_encoded_query() {
 }
 
 #[test]
-fn provider_catalog_lists_four_providers_in_order() {
+fn cargo_sparse_index_urls_follow_the_official_layout() {
+    assert_eq!(
+        CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url("a").as_deref(),
+        Some("https://index.crates.io/1/a")
+    );
+    assert_eq!(
+        CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url("SD").as_deref(),
+        Some("https://index.crates.io/2/sd")
+    );
+    assert_eq!(
+        CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url("Bat").as_deref(),
+        Some("https://index.crates.io/3/b/bat")
+    );
+    assert_eq!(
+        CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url("serde").as_deref(),
+        Some("https://index.crates.io/se/rd/serde")
+    );
+    assert_eq!(
+        CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url("RipGrep").as_deref(),
+        Some("https://index.crates.io/ri/pg/ripgrep")
+    );
+    for invalid in ["--force", "foo.bar", "foo/bar", "", "a b"] {
+        assert_eq!(
+            CargoProvider::<StaticLocator, SharedRunner>::sparse_index_url(invalid),
+            None,
+            "nombre inválido aceptado: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn cargo_installed_parses_fixture_and_resolves_binaries() {
+    let root = tempfile::tempdir().expect("directorio temporal");
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("cargo_home/bin");
+    let rg = bin.join("rg");
+    std::fs::write(&rg, "").expect("binario rg");
+
+    let runner = SharedRunner::new();
+    runner.set(
+        &["cargo", "install", "--list"],
+        Script::ok(fixture("cargo-install-list.txt")),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo")]),
+        runner.clone(),
+        root.path(),
+    );
+
+    let packages = provider.installed().expect("cargo install --list");
+    assert_eq!(
+        names(&packages),
+        [
+            "bat",
+            "cargo-audit",
+            "cargo-edit",
+            "local-tool",
+            "ripgrep",
+            "sd"
+        ]
+    );
+    assert!(
+        packages
+            .iter()
+            .all(|package| package.kind == PackageKind::Tool
+                && package.provider == ProviderId::cargo())
+    );
+    let by_name: HashMap<&str, &InstalledPackage> = packages
+        .iter()
+        .map(|package| (package.name.as_str(), package))
+        .collect();
+    assert_eq!(by_name["ripgrep"].version, "14.1.1");
+    assert_eq!(by_name["ripgrep"].summary, "Binarios: rg");
+    assert_eq!(
+        by_name["ripgrep"].location.as_deref(),
+        Some(rg.to_string_lossy().into_owned().as_str())
+    );
+    assert_eq!(by_name["bat"].version, "0.24.0");
+    assert_eq!(by_name["bat"].summary, "Binarios: bat");
+    assert_eq!(by_name["bat"].location, None);
+    assert_eq!(
+        by_name["cargo-edit"].summary,
+        "Binarios: cargo-add, cargo-rm, cargo-set-version, cargo-upgrade"
+    );
+    assert_eq!(
+        by_name["local-tool"].summary,
+        "Origen: /private/tmp/local-tool · Binarios: local-tool"
+    );
+
+    let local_root = tempfile::tempdir().expect("directorio local");
+    let source = local_root.path().join("local-tool");
+    std::fs::create_dir_all(&source).expect("origen local");
+    let runner = SharedRunner::new();
+    runner.set(
+        &["cargo", "install", "--list"],
+        Script::ok(format!(
+            "local-tool v0.1.0 ({}):\n    local-tool\n",
+            source.display()
+        )),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo")]),
+        runner,
+        root.path(),
+    );
+    let packages = provider.installed().expect("crate local");
+    assert_eq!(
+        packages[0].location.as_deref(),
+        Some(source.to_string_lossy().into_owned().as_str())
+    );
+}
+
+#[test]
+fn cargo_installed_reports_missing_binary() {
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[]),
+        SharedRunner::new(),
+        "/tmp/cargo-home",
+    );
+    let failure = provider.installed().expect_err("cargo ausente");
+    assert_eq!(failure.provider, ProviderId::cargo());
+    assert_eq!(failure.message, "Cargo no está instalado");
+}
+
+#[test]
+fn cargo_upgrades_use_sparse_index_and_tolerate_failures() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["cargo", "install", "--list"],
+        Script::ok(
+            "broken v1.0.0:\n    broken\n\
+             local-tool v0.1.0 (/private/tmp/local-tool):\n    local-tool\n\
+             old v1.0.0:\n    old\n\
+             ripgrep v14.1.1:\n    rg\n\
+             same v1.2.0:\n    same\n",
+        ),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/br/ok/broken",
+        ],
+        Script::default().with_stderr("404 Not Found").with_exit_code(22),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/3/o/old",
+        ],
+        Script::ok(
+            "{\"vers\":\"1.0.0\",\"yanked\":false}\n{\"vers\":\"1.1.0\",\"yanked\":false}\n",
+        ),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/ri/pg/ripgrep",
+        ],
+        Script::ok(
+            "{\"vers\":\"15.0.0\",\"yanked\":true}\n\
+             {\"vers\":\"14.1.1\",\"yanked\":false}\n\
+             {\"vers\":\"14.2.0\",\"yanked\":false}\n",
+        ),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/sa/me/same",
+        ],
+        Script::ok("{\"vers\":\"1.2.0\",\"yanked\":false}\n"),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo"), ("curl", "/usr/bin/curl")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+
+    let upgrades = provider.upgrades().expect("actualizaciones de cargo");
+    assert_eq!(
+        upgrades
+            .iter()
+            .map(|upgrade| upgrade.name.as_str())
+            .collect::<Vec<_>>(),
+        ["old", "ripgrep"]
+    );
+    assert_eq!(upgrades[0].installed_version, "1.0.0");
+    assert_eq!(upgrades[0].available_version, "1.1.0");
+    assert_eq!(upgrades[1].installed_version, "14.1.1");
+    assert_eq!(upgrades[1].available_version, "14.2.0");
+    assert!(
+        upgrades
+            .iter()
+            .all(|upgrade| upgrade.kind == PackageKind::Tool
+                && upgrade.provider == ProviderId::cargo()
+                && !upgrade.pinned)
+    );
+    assert!(
+        !runner.ran().iter().any(|argv| argv.join(" ").contains("local-tool")),
+        "el crate local no debe consultar el índice"
+    );
+}
+
+#[test]
+fn cargo_upgrades_skip_curl_when_nothing_is_installed() {
+    let runner = SharedRunner::new();
+    runner.set(&["cargo", "install", "--list"], Script::ok(""));
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+    assert!(provider.upgrades().expect("sin instalados").is_empty());
+    assert_eq!(runner.ran().len(), 1);
+}
+
+#[test]
+fn cargo_search_queries_crates_io_with_curl() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "20",
+            "-A",
+            "curlbrew (https://github.com/Izzy2024/curl-brew)",
+            "https://crates.io/api/v1/crates?q=left%20pad&per_page=15",
+        ],
+        Script::ok(
+            r#"{"crates":[
+                {"name":"left-pad","max_stable_version":"1.3.0","description":"Pad\na string"},
+                {"name":"left-pad-rs","max_stable_version":"","newest_version":"0.2.0","description":"Other"},
+                {"name":"--force","max_stable_version":"9.0.0","description":"bad"}
+            ]}"#,
+        ),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("curl", "/usr/bin/curl")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+    let results = provider.search("left pad").expect("búsqueda en crates.io");
+    assert_eq!(
+        results
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect::<Vec<_>>(),
+        ["left-pad", "left-pad-rs"]
+    );
+    assert_eq!(results[0].version, "1.3.0");
+    assert_eq!(results[0].summary, "Pad a string");
+    assert_eq!(results[0].kind, PackageKind::Tool);
+    assert_eq!(results[0].provider, ProviderId::cargo());
+    assert_eq!(results[1].version, "0.2.0");
+    assert!(provider.search("   ").is_err());
+}
+
+#[test]
+fn cargo_details_skip_registry_for_local_or_git_installs() {
+    let runner = SharedRunner::new();
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("curl", "/usr/bin/curl")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+    let local = InstalledPackage::new(
+        "local-tool",
+        "0.1.0",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    )
+    .with_summary("Origen: /private/tmp/local-tool · Binarios: local-tool")
+    .with_location(Some("/private/tmp/local-tool".to_owned()));
+    let details = provider.details(&local).expect("ficha local");
+    assert_eq!(details.summary, local.summary);
+    assert_eq!(details.location, local.location);
+    assert_eq!(details.homepage, None);
+    assert!(details.dependencies.is_empty());
+    assert!(!details.pinned);
+
+    let git = InstalledPackage::new(
+        "git-tool",
+        "0.2.0",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    )
+    .with_summary("Origen: git+https://github.com/example/git-tool · Binarios: git-tool");
+    let details = provider.details(&git).expect("ficha git");
+    assert_eq!(
+        details.homepage.as_deref(),
+        Some("https://github.com/example/git-tool")
+    );
+    assert_eq!(details.summary, git.summary);
+    assert!(
+        runner.ran().is_empty(),
+        "las instalaciones locales/git no deben consultar crates.io"
+    );
+}
+
+#[test]
+fn cargo_details_reads_registry_metadata() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "20",
+            "-A",
+            "curlbrew (https://github.com/Izzy2024/curl-brew)",
+            "https://crates.io/api/v1/crates/ripgrep",
+        ],
+        Script::ok(
+            r#"{"crate":{"description":"Line-oriented search tool","homepage":"","repository":"https://github.com/BurntSushi/ripgrep"}}"#,
+        ),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("curl", "/usr/bin/curl")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+    let package = InstalledPackage::new(
+        "ripgrep",
+        "14.1.1",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    )
+    .with_summary("Binarios: rg")
+    .with_location(Some("/Users/example/.cargo/bin/rg".to_owned()));
+    let details = provider.details(&package).expect("ficha de registro");
+    assert_eq!(details.summary, "Line-oriented search tool");
+    assert_eq!(
+        details.homepage.as_deref(),
+        Some("https://github.com/BurntSushi/ripgrep")
+    );
+    assert_eq!(details.location, package.location);
+    assert!(details.dependencies.is_empty());
+    assert!(!details.pinned);
+
+    let runner = SharedRunner::new();
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("curl", "/usr/bin/curl")]),
+        runner,
+        "/tmp/cargo-home",
+    );
+    let invalid = InstalledPackage::new(
+        "--force",
+        "1.0.0",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    );
+    assert!(provider.details(&invalid).is_err());
+}
+
+#[test]
+fn cargo_plans_argv_without_shell_and_rejects_malicious_names() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["/opt/homebrew/bin/cargo", "--version"],
+        Script::ok("cargo 1.90.0\n"),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+
+    assert_eq!(
+        provider.availability(),
+        ProviderAvailability::Available {
+            version: "cargo 1.90.0".to_owned(),
+            binary: "/opt/homebrew/bin/cargo".to_owned(),
+        }
+    );
+
+    let install = provider
+        .plan_install(&PackageRef::new("ripgrep", PackageKind::Tool))
+        .expect("cargo install");
+    assert_eq!(
+        install.argv,
+        [
+            "/opt/homebrew/bin/cargo",
+            "install",
+            "--locked",
+            "--",
+            "ripgrep"
+        ]
+    );
+    assert_eq!(
+        install.working_directory.as_deref(),
+        CommandDefaults::isolated_directory()
+    );
+    assert!(
+        provider
+            .plan_install(&PackageRef::new("--force", PackageKind::Tool))
+            .is_none()
+    );
+
+    let registry = InstalledPackage::new(
+        "ripgrep",
+        "14.1.1",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    )
+    .with_summary("Binarios: rg");
+    let upgrade = provider
+        .plan_upgrade(Some(&registry))
+        .expect("actualizar desde el registro");
+    assert_eq!(
+        upgrade.argv,
+        [
+            "/opt/homebrew/bin/cargo",
+            "install",
+            "--locked",
+            "--",
+            "ripgrep"
+        ]
+    );
+    assert!(provider.plan_upgrade(None).is_none());
+
+    let local = InstalledPackage::new(
+        "local-tool",
+        "0.1.0",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    )
+    .with_summary("Origen: /private/tmp/local-tool · Binarios: local-tool");
+    assert!(
+        provider.plan_upgrade(Some(&local)).is_none(),
+        "un crate local no se actualiza como si fuera del registro"
+    );
+    assert!(
+        provider
+            .plan_upgrade(Some(&InstalledPackage::new(
+                "--force",
+                "1.0.0",
+                ProviderId::cargo(),
+                PackageKind::Tool,
+            )))
+            .is_none()
+    );
+
+    let uninstall = provider.plan_uninstall(&registry).expect("cargo uninstall");
+    assert_eq!(
+        uninstall.argv,
+        [
+            "/opt/homebrew/bin/cargo",
+            "uninstall",
+            "--",
+            "ripgrep"
+        ]
+    );
+    assert!(
+        provider
+            .plan_uninstall(&InstalledPackage::new(
+                "--force",
+                "1.0.0",
+                ProviderId::cargo(),
+                PackageKind::Tool,
+            ))
+            .is_none()
+    );
+    assert!(!runner.ran().iter().any(|argv| {
+        argv.first()
+            .is_some_and(|first| first.ends_with("sh") && first.contains('/'))
+    }));
+}
+
+#[test]
+fn catalog_keeps_expected_provider_order() {
     use curlbrew_core::{BinaryLocator, ProcessCommandRunner};
     use curlbrew_providers::ProviderCatalog;
 
@@ -972,6 +1454,7 @@ fn provider_catalog_lists_four_providers_in_order() {
             ProviderId::npm(),
             ProviderId::pnpm(),
             ProviderId::bun(),
+            ProviderId::cargo(),
         ]
     );
 }

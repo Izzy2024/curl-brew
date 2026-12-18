@@ -1,0 +1,15 @@
+ripgrep v14.1.1:
+    rg
+cargo-audit v0.21.0:
+    cargo-audit
+sd v1.0.0:
+    sd
+bat v0.24.0:
+    bat
+cargo-edit v0.13.4:
+    cargo-add
+    cargo-rm
+    cargo-set-version
+    cargo-upgrade
+local-tool v0.1.0 (/private/tmp/local-tool):
+    local-tool
