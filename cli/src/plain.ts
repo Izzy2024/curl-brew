@@ -12,6 +12,7 @@ import path from "node:path";
 import { PROVIDER_IDS, SECTION } from "./core/categories";
 import { createDemoClient } from "./core/demo";
 import { createEngineClient } from "./core/engine";
+import { formatExportJson } from "./core/export";
 import { kindLabel, plural, tilde } from "./core/format";
 import { emptyScanSnapshot, indexUpgrades } from "./core/types";
 import type {
@@ -35,8 +36,9 @@ const PACKAGE_VERSION = (() => {
 export async function runPlain(args: string[]): Promise<void> {
   const demo = args.includes("--demo");
   const json = args.includes("--json");
+  const exportMode = args.includes("--export");
   const dryRun = args.includes("--dry-run");
-  const live = process.stderr.isTTY === true && !json;
+  const live = process.stderr.isTTY === true && !json && !exportMode;
   const client = demo ? createDemoClient() : createEngineClient();
   const scan: ScanSnapshot = emptyScanSnapshot();
   scan.phase = "scanning";
@@ -74,7 +76,13 @@ export async function runPlain(args: string[]): Promise<void> {
     throw new Error(scan.errors[0]);
   }
 
-  process.stdout.write(json ? toJson(scan, demo, dryRun) : toText(scan, demo, dryRun));
+  process.stdout.write(
+    exportMode
+      ? formatExportJson(scan, { version: PACKAGE_VERSION, demo })
+      : json
+        ? toJson(scan, demo, dryRun)
+        : toText(scan, demo, dryRun)
+  );
 }
 
 /** Folds one engine event into the snapshot. */

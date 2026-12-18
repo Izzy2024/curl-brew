@@ -121,6 +121,13 @@ export interface DownloadProgress {
   is_finished: boolean;
 }
 
+/** One explicitly selected package in a batch upgrade. */
+export interface SelectedPackageSpec {
+  provider: ProviderId | string;
+  pkg_kind: PackageKind;
+  name: string;
+}
+
 /**
  * What the user asked for, semantically. Never a shell string and never raw
  * argv: the engine re-plans it through the provider/catalog and verifies the result.
@@ -130,6 +137,7 @@ export type ActionSpec =
   | { kind: "uninstall"; provider: ProviderId; pkg_kind: PackageKind; name: string }
   | { kind: "install"; provider: ProviderId; pkg_kind: PackageKind; name: string }
   | { kind: "upgrade_all"; provider: ProviderId | null }
+  | { kind: "upgrade_selected"; items: SelectedPackageSpec[] }
   | { kind: "curl_install"; installer_id: string }
   | { kind: "curl_uninstall"; installer_id: string };
 

@@ -465,6 +465,18 @@ function validPackageName(name: string): boolean {
   return [...name].every((char) => /[A-Za-z0-9@._+\/-]/.test(char));
 }
 
+function asProviderId(provider: string): ProviderId {
+  switch (provider) {
+    case "homebrew":
+    case "npm":
+    case "pnpm":
+    case "bun":
+      return provider;
+    default:
+      throw new Error(`gestor desconocido: ${provider}`);
+  }
+}
+
 function providerBinary(provider: ProviderId): string {
   switch (provider) {
     case "homebrew":
@@ -630,6 +642,38 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
         commands,
       };
     }
+    case "upgrade_selected": {
+      if (action.items.length === 0) {
+        throw new Error("No se seleccionó ningún paquete para actualizar");
+      }
+      const seen = new Set<string>();
+      const names: string[] = [];
+      const commands: PlannedCommandDto[] = [];
+      for (const item of action.items) {
+        const provider = asProviderId(item.provider);
+        if (!validPackageName(item.name)) {
+          throw new Error(`el nombre del paquete no es válido: ${item.name}`);
+        }
+        const key = identity(provider, item.pkg_kind, item.name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const pkg = findPackage(state, provider, item.pkg_kind, item.name);
+        if (!pkg) throw new Error(`el paquete ${item.name} no existe o el comando no coincide`);
+        const pending = findUpgrade(state, provider, item.pkg_kind, item.name);
+        if (!pending) throw new Error(`${item.name} no tiene una actualización pendiente`);
+        names.push(item.name);
+        commands.push(upgradeCommand(provider, pkg));
+      }
+      return {
+        title:
+          names.length === 1
+            ? `Actualizar ${names[0]}`
+            : `Actualizar ${names.length} paquetes seleccionados`,
+        warning:
+          commands.length > 1 ? "Si un paquete falla, se continúa con el siguiente." : null,
+        commands,
+      };
+    }
     case "curl_install": {
       const entry = findInstaller(state, action.installer_id);
       if (!entry) throw new Error("el instalador no existe o el comando no coincide");
@@ -774,6 +818,18 @@ function applyAction(state: DemoState, action: ActionSpec): void {
         state.upgrades = state.upgrades.filter(
           (row) => !(row.provider === provider && !row.pinned)
         );
+      }
+      return;
+    }
+    case "upgrade_selected": {
+      for (const item of action.items) {
+        const provider = asProviderId(item.provider);
+        const pending = findUpgrade(state, provider, item.pkg_kind, item.name);
+        const pkg = findPackage(state, provider, item.pkg_kind, item.name);
+        if (pending && pkg) {
+          pkg.version = pending.available_version;
+          state.upgrades = state.upgrades.filter((row) => row.id !== pending.id);
+        }
       }
       return;
     }
@@ -1026,6 +1082,7 @@ function planLabel(action: ActionSpec, entry: PlannedCommandDto): string {
     case "curl_uninstall":
       return action.installer_id;
     case "upgrade_all":
+    case "upgrade_selected":
       return entry.summary;
   }
 }

@@ -41,7 +41,8 @@ function sidebarKey(key: string): boolean {
 }
 
 /** Keys while the list on the right has focus. */
-function listKey(key: string): boolean {
+function listKey(key: string, text: string | undefined): boolean {
+    if (key === "space" || key === " " || text === " ") return store.toggleSelect(), true;
     switch (key) {
         case "up":
         case "k":
@@ -71,6 +72,8 @@ function listKey(key: string): boolean {
             return store.cycleSort(), true;
         case "t":
             return store.cycleKindFilter(), true;
+        case "m":
+            return store.toggleSelect(), true;
         case "u":
             return store.upgrade(), true;
         case "i":
@@ -140,6 +143,8 @@ const root = createRoot({
         const state = store.get();
         if (state.filterMode) return filterKey(key, text);
         if (state.installModal) return installKey(key, text);
+        const isUpperM = key === "M" || text === "M" || (key === "m" && mods.shift);
+        if (isUpperM && state.selectedIds.length > 0) return store.clearSelection(), true;
         const isUpperU = key === "U" || text === "U" || (key === "u" && mods.shift);
         // When batch "Actualizar todo" is armed, Enter / U / a / u confirm the batch
         // (so releasing Shift or pressing Enter never falls back to a single package).
@@ -160,7 +165,7 @@ const root = createRoot({
         if (key === "+" || key === "=") return store.adjustZoom(0.08), true;
         if (key === "-" || key === "_") return store.adjustZoom(-0.08), true;
         if (key === "0") return store.resetZoom(), true;
-        const handled = state.pane === "sidebar" ? sidebarKey(key) : listKey(key);
+        const handled = state.pane === "sidebar" ? sidebarKey(key) : listKey(key, text);
         return handled || undefined;
     },
     onResize() {

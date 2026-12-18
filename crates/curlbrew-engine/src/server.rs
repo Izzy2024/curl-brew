@@ -449,6 +449,60 @@ impl EngineServer {
                     None,
                 ))
             }
+            Action::UpgradeSelected { items } => {
+                if items.is_empty() {
+                    return Err("No se seleccionó ningún paquete para actualizar".to_owned());
+                }
+
+                let mut seen = Vec::new();
+                let mut unique = Vec::new();
+                for item in items {
+                    let identity = (item.provider.as_str(), item.pkg_kind, item.name.as_str());
+                    if seen.contains(&identity) {
+                        continue;
+                    }
+                    seen.push(identity);
+                    unique.push(item);
+                }
+
+                let title = if unique.len() == 1 {
+                    format!("Actualizar {}", unique[0].name)
+                } else {
+                    format!("Actualizar {} paquetes seleccionados", unique.len())
+                };
+                let mut steps = Vec::with_capacity(unique.len());
+                for item in unique {
+                    Self::validate_name(&item.name)?;
+                    let provider = self.provider_or_error(&item.provider)?;
+                    let provider_id = provider.id();
+                    let package =
+                        self.resolve_installed(&provider_id, item.pkg_kind, &item.name)?;
+                    let key = package_identity(&provider_id, item.pkg_kind, &item.name);
+                    let has_pending = self
+                        .lock_state()
+                        .upgrades
+                        .iter()
+                        .any(|upgrade| upgrade.id == key);
+                    if !has_pending {
+                        return Err(format!(
+                            "{} no tiene una actualización pendiente",
+                            item.name
+                        ));
+                    }
+                    let command = provider.plan_upgrade(Some(&package)).ok_or_else(|| {
+                        format!("no se puede planificar la actualización de {}", item.name)
+                    })?;
+                    steps.push(Step {
+                        command,
+                        executor: Executor::Provider,
+                    });
+                }
+                Ok(PlanData {
+                    title,
+                    warning: Self::batch_warning(&steps),
+                    steps,
+                })
+            }
             Action::UpgradeAll { provider } => {
                 let cached = self.lock_state().upgrades.clone();
                 match provider {

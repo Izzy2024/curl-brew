@@ -11,7 +11,7 @@ use curlbrew_core::{
 };
 use curlbrew_engine::protocol::{
     Action, CommandDto, Event, EventBody, InstallerDto, ProgressDto, ProviderSnapshotDto, Request,
-    UpgradeDto,
+    SelectedPackageDto, UpgradeDto,
 };
 use curlbrew_engine::server::{EngineServer, EventSink, InstallerSource};
 use curlbrew_providers::{
@@ -515,6 +515,19 @@ fn upgrade_action(provider: &str, kind: PackageKind, name: &str) -> Action {
     }
 }
 
+fn upgrade_selected_action(items: &[(&str, PackageKind, &str)]) -> Action {
+    Action::UpgradeSelected {
+        items: items
+            .iter()
+            .map(|(provider, pkg_kind, name)| SelectedPackageDto {
+                provider: (*provider).to_owned(),
+                pkg_kind: *pkg_kind,
+                name: (*name).to_owned(),
+            })
+            .collect(),
+    }
+}
+
 // --- tests -----------------------------------------------------------------------------
 
 #[test]
@@ -712,6 +725,142 @@ fn plan_covers_every_action_kind() {
     assert_eq!(title, "Quitar Magpie");
     let uninstall = CurlCatalog::plan_uninstall(&magpie).expect("plan de desinstalación");
     assert_eq!(commands[0].display, uninstall.display());
+}
+
+#[test]
+fn upgrade_selected_plans_and_executes_across_providers() {
+    let (harness, runner) = Harness::scripted();
+    runner.set(&["/mock/homebrew", "upgrade", "jq"], Script::ok(""));
+    runner.set(&["/mock/npm", "upgrade", "typescript"], Script::ok(""));
+    harness.scan();
+
+    let action = upgrade_selected_action(&[
+        ("homebrew", PackageKind::Formula, "jq"),
+        ("npm", PackageKind::GlobalPackage, "typescript"),
+    ]);
+    let events = harness.plan(18, action.clone());
+    assert_eq!(tags(&events), vec!["plan"]);
+    let (title, warning, commands) = plan_body(&events);
+    assert_eq!(title, "Actualizar 2 paquetes seleccionados");
+    assert_eq!(
+        warning.as_deref(),
+        Some("Si un paquete falla, se continúa con el siguiente.")
+    );
+    let expected: Vec<String> = commands
+        .iter()
+        .map(|command| command.display.clone())
+        .collect();
+    assert_eq!(
+        expected,
+        vec![
+            "/mock/homebrew upgrade jq".to_owned(),
+            "/mock/npm upgrade typescript".to_owned(),
+        ]
+    );
+
+    let events = harness.execute(19, action, expected, false);
+    let (succeeded, cancelled, summary) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+    assert_eq!(summary, "2/2 completados");
+    assert_eq!(
+        runner.ran(),
+        vec![
+            vec![
+                "/mock/homebrew".to_owned(),
+                "upgrade".to_owned(),
+                "jq".to_owned(),
+            ],
+            vec![
+                "/mock/npm".to_owned(),
+                "upgrade".to_owned(),
+                "typescript".to_owned(),
+            ],
+        ]
+    );
+}
+
+#[test]
+fn upgrade_selected_deduplicates_preserving_first_occurrence() {
+    let (harness, _) = Harness::scripted();
+    harness.scan();
+
+    let events = harness.plan(
+        20,
+        upgrade_selected_action(&[
+            ("npm", PackageKind::GlobalPackage, "typescript"),
+            ("homebrew", PackageKind::Formula, "jq"),
+            ("npm", PackageKind::GlobalPackage, "typescript"),
+            ("homebrew", PackageKind::Formula, "jq"),
+        ]),
+    );
+    let (title, _, commands) = plan_body(&events);
+    assert_eq!(title, "Actualizar 2 paquetes seleccionados");
+    let displays: Vec<&str> = commands
+        .iter()
+        .map(|command| command.display.as_str())
+        .collect();
+    assert_eq!(
+        displays,
+        vec!["/mock/npm upgrade typescript", "/mock/homebrew upgrade jq"]
+    );
+}
+
+#[test]
+fn upgrade_selected_rejects_empty_invalid_missing_and_not_pending() {
+    let (harness, runner) = Harness::scripted();
+    harness.scan();
+
+    let cases = [
+        (
+            upgrade_selected_action(&[]),
+            "No se seleccionó ningún paquete para actualizar",
+        ),
+        (
+            upgrade_selected_action(&[("homebrew", PackageKind::Formula, "--force")]),
+            "nombre de paquete no válido",
+        ),
+        (
+            upgrade_selected_action(&[("homebrew", PackageKind::Formula, "missing")]),
+            "no está en el inventario",
+        ),
+        (
+            upgrade_selected_action(&[("homebrew", PackageKind::Formula, "ripgrep")]),
+            "no tiene una actualización pendiente",
+        ),
+    ];
+    for (index, (action, expected)) in cases.into_iter().enumerate() {
+        let events = harness.plan(30 + index as u64, action);
+        assert_eq!(tags(&events), vec!["error"]);
+        assert!(
+            error_message(&events).contains(expected),
+            "error inesperado: {}",
+            error_message(&events)
+        );
+    }
+    assert!(runner.ran().is_empty());
+}
+
+#[test]
+fn upgrade_selected_execute_rejects_mismatched_or_empty_expected_commands() {
+    let (harness, runner) = Harness::scripted();
+    harness.scan();
+    let action = upgrade_selected_action(&[("homebrew", PackageKind::Formula, "jq")]);
+
+    let events = harness.execute(
+        40,
+        action.clone(),
+        vec!["/mock/homebrew upgrade jqX".to_owned()],
+        false,
+    );
+    assert_eq!(tags(&events), vec!["error"]);
+    assert!(error_message(&events).contains("no coincide"));
+    assert!(runner.ran().is_empty());
+
+    let events = harness.execute(41, action, Vec::new(), false);
+    assert_eq!(tags(&events), vec!["error"]);
+    assert!(error_message(&events).contains("el plan ha cambiado"));
+    assert!(runner.ran().is_empty(), "no se debe lanzar ningún proceso");
 }
 
 #[test]

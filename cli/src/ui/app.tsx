@@ -696,6 +696,19 @@ function MainHeader(ctx: Ctx) {
                     {SECTION_BLURB[state.selected]}
                 </T>
                 <Box style={{ gap: fs * 1.1, flexShrink: 0 }}>
+                    <Hint fs={fs} k="␣" label="marcar" onClick={() => store.toggleSelect()} />
+                    {state.selectedIds.length > 0 ? (
+                        <Hint
+                            fs={fs}
+                            k="u"
+                            label={`actualizar ${state.selectedIds.length} selec.`}
+                            keyColor={GREEN}
+                            onClick={() => store.upgrade()}
+                        />
+                    ) : null}
+                    {state.selectedIds.length > 0 ? (
+                        <Hint fs={fs} k="M" label="limpiar" onClick={() => store.clearSelection()} />
+                    ) : null}
                     <Hint fs={fs} k="/" label="buscar" onClick={() => store.startFilter()} />
                     {isManager ? (
                         <Hint fs={fs} k="f" label="solo updates" keyColor={state.updatesOnly ? AMBER : FG} onClick={() => store.toggleUpdatesOnly()} />
@@ -709,12 +722,11 @@ function MainHeader(ctx: Ctx) {
     );
 }
 
-/** Full-width confirmation panel when "Actualizar todo" is armed, showing every planned command. */
+/** Full-width confirmation panel for batch actions, showing every planned command. */
 function BatchConfirmBox({ state, store, fs }: Ctx) {
     const confirm = state.confirm;
     if (!confirm || !confirm.key.startsWith("U:")) return null;
     const cmds = confirm.plan.commands;
-    const shown = cmds.slice(0, 6);
     return (
         <Box
             style={{
@@ -732,19 +744,16 @@ function BatchConfirmBox({ state, store, fs }: Ctx) {
                     {`Confirmar: ${confirm.plan.title} (${cmds.length} ${plural(cmds.length, "comando", "comandos")})`}
                 </T>
                 <Box style={{ gap: fs * 1.3, flexShrink: 0 }}>
-                    <Hint fs={fs} k="Enter / a" label="confirmar y actualizar todo" keyColor={GREEN} color={FG} onClick={() => store.confirmArmed()} />
+                    <Hint fs={fs} k="Enter / a" label="confirmar" keyColor={GREEN} color={FG} onClick={() => store.confirmArmed()} />
                     <Hint fs={fs} k="c" label="copiar" keyColor={AMBER} color={MUTED} onClick={() => void store.copyCommand()} />
                     <Hint fs={fs} k="esc" label="cancelar" keyColor={MUTED} color={FAINT} onClick={() => store.clearConfirm()} />
                 </Box>
             </Box>
-            {shown.map((cmd, idx) => (
-                <T key={idx} fs={fs} color={FG} style={{ ellipsis: true, flexShrink: 1 }}>
+            {cmds.map((cmd, idx) => (
+                <T key={idx} fs={fs} color={FG} style={{ wrap: true, flexShrink: 1 }}>
                     {`${idx + 1}. ${cmd.display}`}
                 </T>
             ))}
-            {cmds.length > shown.length ? (
-                <T fs={fs} color={FAINT}>{`… y ${cmds.length - shown.length} comandos más`}</T>
-            ) : null}
             {confirm.plan.warning ? (
                 <T fs={fs} color={AMBER} style={{ wrap: true, flexShrink: 1 }}>
                     {confirm.plan.warning}
@@ -847,6 +856,16 @@ function InstallView(ctx: Ctx) {
 
 // ---- list rows & inline details ----------------------------------------------
 
+function SelectionMarker({ id, state, fs }: { id: string; state: StoreState; fs: number }) {
+    const checked = state.selectedIds.includes(id);
+    if (!checked && state.selectedIds.length === 0) return null;
+    return (
+        <T fs={fs} color={checked ? GREEN : FAINT} bold={checked} style={{ width: ch(fs, 3) }}>
+            {checked ? "[✓]" : "[ ]"}
+        </T>
+    );
+}
+
 function RowLine({ item, index, ctx }: { item: RowItem; index: number; ctx: Ctx }) {
     const { state, store, fs } = ctx;
     const section = SECTION[state.selected];
@@ -866,6 +885,7 @@ function RowLine({ item, index, ctx }: { item: RowItem; index: number; ctx: Ctx 
                 onClick={() => store.setRow(index)}
             >
                 {marker}
+                <SelectionMarker id={upgrade.id} state={state} fs={fs} />
                 <T fs={fs} color={SECTION[upgrade.provider].color} style={{ width: ch(fs, 1) }}>
                     ■
                 </T>
@@ -925,6 +945,7 @@ function RowLine({ item, index, ctx }: { item: RowItem; index: number; ctx: Ctx 
             onClick={() => store.setRow(index)}
         >
             {marker}
+            {upgrade ? <SelectionMarker id={upgrade.id} state={state} fs={fs} /> : null}
             <T fs={fs} color={MUTED} style={{ width: ch(fs, 7) }}>
                 {kindLabel(pkg.kind)}
             </T>
