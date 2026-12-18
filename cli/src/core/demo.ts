@@ -1,13 +1,18 @@
 /**
- * The `--demo` backend: a realistic made-up macOS catalog.
+ * The `--demo` backend: a realistic made-up catalog, on macOS or on Linux.
  *
  * Standalone by design — no Rust binary, no network, no reads and no writes on
  * this machine. It implements the same {@link BackendClient} contract as the
  * NDJSON engine client, including the server-side guarantees the UI relies on:
  * `execute` re-plans the semantic action and refuses to run when
  * `expected_commands` does not match the plan verbatim.
+ *
+ * Two catalogs exist: `darwin` (Homebrew plus the language managers) and
+ * `linux` (apt, Flatpak, npm and cargo), so `--demo` shows the platform it runs
+ * on and `--demo-linux` previews a Linux machine from anywhere.
  */
 
+import { PROVIDER_IDS } from "./categories";
 import type {
   ActionSpec,
   BackendClient,
@@ -25,26 +30,53 @@ import type {
   RemotePackage,
 } from "./types";
 
+/** Which made-up machine the demo simulates. */
+export type DemoPlatform = "darwin" | "linux";
+
+/** Optional demo configuration; the platform defaults to the running one. */
+export interface DemoOptions {
+  platform?: DemoPlatform;
+}
+
 const BREW = "/opt/homebrew/bin/brew";
 const NPM = "/opt/homebrew/bin/npm";
+const LINUX_NPM = "/usr/bin/npm";
+const APT = "/usr/bin/apt";
+const FLATPAK = "/usr/bin/flatpak";
 const PNPM = "~/.local/share/pnpm/pnpm";
 const BUN = "~/.bun/bin/bun";
 const CARGO = "~/.cargo/bin/cargo";
 const ZSH = "/bin/zsh";
+const BASH = "/bin/bash";
 
 const DEMO_VERSION = "1.0.3";
+
+const HOMEBREW_MODULES = "/opt/homebrew/lib/node_modules";
+const LINUX_MODULES = "/usr/local/lib/node_modules";
+
+/** The platform `--demo` simulates when no option says otherwise. */
+export function defaultDemoPlatform(): DemoPlatform {
+  return process.platform === "linux" ? "linux" : "darwin";
+}
 
 // ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
 
 interface DemoState {
-  snapshots: Record<ProviderId, ProviderSnapshot>;
-  packages: Record<ProviderId, InstalledPackage[]>;
+  platform: DemoPlatform;
+  /** Managers this made-up machine has, in canonical order. */
+  providers: ProviderId[];
+  /** Absolute path (or `~` path) of each present manager's binary. */
+  binaries: Partial<Record<ProviderId, string>>;
+  /** Shell the curl installers are wrapped in. */
+  shell: string;
+  snapshots: Partial<Record<ProviderId, ProviderSnapshot>>;
+  packages: Partial<Record<ProviderId, InstalledPackage[]>>;
   upgrades: PackageUpgrade[];
   installers: CurlInstallerStatus[];
   details: Record<string, { homepage: string; dependencies: string[] }>;
-  remote: Record<ProviderId, RemotePackage[]>;
+  remote: Partial<Record<ProviderId, RemotePackage[]>>;
 }
 
 function identity(provider: ProviderId, kind: PackageKind, name: string): string {
@@ -163,7 +195,43 @@ function homebrewPackages(): InstalledPackage[] {
   ];
 }
 
-function npmPackages(): InstalledPackage[] {
+function aptPackages(): InstalledPackage[] {
+  const system = (name: string, version: string, summary: string, binary?: string): InstalledPackage =>
+    installed("apt", "systemPackage", name, version, summary, `/usr/bin/${binary ?? name}`);
+  return [
+    system("curl", "8.5.0", "Cliente de transferencia de datos con soporte HTTP/2 y HTTP/3"),
+    system("git", "2.43.0", "Sistema de control de versiones distribuido"),
+    system("htop", "3.3.0", "Visor de procesos interactivo"),
+    system("vim", "9.1.0016", "Editor de texto modal"),
+    system("python3", "3.12.3", "Intérprete interactivo orientado a objetos"),
+    system("openssl", "3.0.13", "Kit de criptografía y TLS/SSL"),
+    system("wget", "1.21.4", "Recuperador de archivos de Internet"),
+    system("tmux", "3.4", "Multiplexor de terminal"),
+    system("zsh", "5.9", "Shell Z con funciones avanzadas", "zsh"),
+    system("ripgrep", "14.1.0", "Buscador de texto recursivo consciente de .gitignore", "rg"),
+    system("build-essential", "12.10", "Compiladores y cabeceras de desarrollo de Debian"),
+    system("ca-certificates", "20240203", "Certificados de autoridades raíz de confianza"),
+  ];
+}
+
+function flatpakPackages(): InstalledPackage[] {
+  const app = (name: string, version: string, summary: string, folder: string): InstalledPackage =>
+    installed(
+      "flatpak",
+      "flatpak",
+      name,
+      version,
+      summary,
+      `~/.local/share/flatpak/app/${folder}`
+    );
+  return [
+    app("org.mozilla.firefox", "128.5.0", "Navegador web de Mozilla", "org.mozilla.firefox"),
+    app("com.visualstudio.code", "1.95.3", "Editor de código de Microsoft", "com.visualstudio.code"),
+    app("org.gnome.Calculator", "46.0", "Calculadora de GNOME", "org.gnome.Calculator"),
+  ];
+}
+
+function npmPackages(modules: string = HOMEBREW_MODULES): InstalledPackage[] {
   const global = (name: string, version: string, summary: string, folder?: string): InstalledPackage =>
     installed(
       "npm",
@@ -171,7 +239,7 @@ function npmPackages(): InstalledPackage[] {
       name,
       version,
       summary,
-      `/opt/homebrew/lib/node_modules/${folder ?? name}`
+      `${modules}/${folder ?? name}`
     );
   return [
     global("typescript", "5.7.2", "TypeScript is a language for application-scale JavaScript"),
@@ -228,13 +296,14 @@ function cargoPackages(): InstalledPackage[] {
   ];
 }
 
-function snapshots(packages: Record<ProviderId, InstalledPackage[]>): Record<ProviderId, ProviderSnapshot> {
-  const snapshot = (
-    id: ProviderId,
-    name: string,
-    version: string,
-    binary: string
-  ): ProviderSnapshot => ({
+function snapshot(
+  id: ProviderId,
+  name: string,
+  version: string,
+  binary: string,
+  packages: Partial<Record<ProviderId, InstalledPackage[]>>
+): ProviderSnapshot {
+  return {
     id,
     name,
     status: "available",
@@ -242,27 +311,43 @@ function snapshots(packages: Record<ProviderId, InstalledPackage[]>): Record<Pro
     binary,
     expected_binary: null,
     error: null,
-    package_count: packages[id].length,
+    package_count: packages[id]?.length ?? 0,
     load_error: null,
-  });
-  return {
-    homebrew: snapshot("homebrew", "Homebrew", "Homebrew 4.4.2", BREW),
-    npm: snapshot("npm", "npm", "10.9.0", NPM),
-    pnpm: snapshot("pnpm", "pnpm", "9.14.2", PNPM),
-    bun: snapshot("bun", "bun", "1.1.38", BUN),
-    cargo: snapshot("cargo", "cargo", "1.85.0", CARGO),
   };
 }
 
-function demoInstallers(): CurlInstallerStatus[] {
+function buildSnapshots(state: Pick<DemoState, "packages" | "binaries">): Partial<Record<ProviderId, ProviderSnapshot>> {
+  const known: Partial<Record<ProviderId, [string, string]>> = {
+    apt: ["APT", "apt 2.7.14 (amd64)"],
+    flatpak: ["Flatpak", "Flatpak 1.14.10"],
+    homebrew: ["Homebrew", "Homebrew 4.4.2"],
+    npm: ["npm", "10.9.0"],
+    pnpm: ["pnpm", "9.14.2"],
+    bun: ["bun", "1.1.38"],
+    cargo: ["cargo", "1.85.0"],
+  };
+  const snapshots: Partial<Record<ProviderId, ProviderSnapshot>> = {};
+  for (const id of PROVIDER_IDS) {
+    const binary = state.binaries[id];
+    const entry = known[id];
+    if (!binary || !entry) continue;
+    snapshots[id] = snapshot(id, entry[0], entry[1], binary, state.packages);
+  }
+  return snapshots;
+}
+
+function demoInstallers(platform: DemoPlatform = "darwin"): CurlInstallerStatus[] {
+  const mac = platform === "darwin";
   return [
     installer(
       "homebrew",
       "Homebrew",
-      "Gestor de paquetes del sistema en macOS.",
+      "Gestor de paquetes del sistema en macOS y Linux.",
       '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
       "https://brew.sh",
-      { installed: true, path: "/opt/homebrew/bin/brew", version: "4.4.2" }
+      mac
+        ? { installed: true, path: "/opt/homebrew/bin/brew", version: "4.4.2" }
+        : { installed: false }
     ),
     installer(
       "bun",
@@ -342,13 +427,15 @@ function demoInstallers(): CurlInstallerStatus[] {
       "Lo instala el curl de usemagpie.ai: magpie.app en /Applications (o en ~/Applications) y el comando en ~/.local/bin. Los ajustes quedan en ~/.config/magpie.",
       "curl -fsSL https://usemagpie.ai/install.sh | sh",
       "https://usemagpie.ai",
-      { installed: true, path: "/Applications/magpie.app/Contents/MacOS/magpie", version: "0.9.1" },
+      mac
+        ? { installed: true, path: "/Applications/magpie.app/Contents/MacOS/magpie", version: "0.9.1" }
+        : { installed: false },
       "curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --uninstall"
     ),
   ];
 }
 
-function demoRemote(): Record<ProviderId, RemotePackage[]> {
+function demoRemote(): Partial<Record<ProviderId, RemotePackage[]>> {
   const brew = (kind: PackageKind) => (name: string, version: string, summary: string) =>
     remote("homebrew", kind, name, version, summary);
   const formula = brew("formula");
@@ -412,6 +499,31 @@ function demoRemote(): Record<ProviderId, RemotePackage[]> {
   };
 }
 
+function linuxRemote(): Partial<Record<ProviderId, RemotePackage[]>> {
+  const system = (name: string, version: string, summary: string) =>
+    remote("apt", "systemPackage", name, version, summary);
+  const app = (name: string, version: string, summary: string) =>
+    remote("flatpak", "flatpak", name, version, summary);
+  return {
+    apt: [
+      system("htop", "3.3.0", "Visor de procesos interactivo"),
+      system("tmux", "3.4", "Multiplexor de terminal"),
+      system("ripgrep", "14.1.1", "Buscador de texto recursivo consciente de .gitignore"),
+      system("neofetch", "7.1.0", "Información del sistema en la terminal"),
+      system("zsh", "5.9", "Shell Z con funciones avanzadas"),
+      system("jq", "1.7.1", "Procesador JSON de línea de comandos"),
+    ],
+    flatpak: [
+      app("org.videolan.VLC", "3.0.21", "Reproductor multimedia"),
+      app("org.gimp.GIMP", "2.10.38", "Editor de imágenes"),
+      app("com.spotify.Client", "1.2.45", "Servicio de música en streaming"),
+      app("org.gnome.Builder", "46.2", "IDE de GNOME"),
+    ],
+    npm: demoRemote().npm,
+    cargo: demoRemote().cargo,
+  };
+}
+
 function demoDetails(): Record<string, { homepage: string; dependencies: string[] }> {
   return {
     jq: { homepage: "https://jqlang.github.io/jq/", dependencies: ["oniguruma"] },
@@ -430,13 +542,34 @@ function demoDetails(): Record<string, { homepage: string; dependencies: string[
   };
 }
 
-function createState(): DemoState {
-  const packages: Record<ProviderId, InstalledPackage[]> = {
+function linuxDetails(): Record<string, { homepage: string; dependencies: string[] }> {
+  return {
+    ...demoDetails(),
+    curl: { homepage: "https://curl.se", dependencies: ["libcurl4", "libssl3"] },
+    git: { homepage: "https://git-scm.com", dependencies: ["libc6", "zlib1g"] },
+    python3: { homepage: "https://www.python.org", dependencies: ["libpython3.12-stdlib"] },
+    "org.mozilla.firefox": {
+      homepage: "https://www.mozilla.org/firefox/",
+      dependencies: ["org.freedesktop.Platform"],
+    },
+    "com.visualstudio.code": { homepage: "https://code.visualstudio.com", dependencies: [] },
+  };
+}
+
+function darwinState(): DemoState {
+  const packages: Partial<Record<ProviderId, InstalledPackage[]>> = {
     homebrew: homebrewPackages(),
-    npm: npmPackages(),
+    npm: npmPackages(HOMEBREW_MODULES),
     pnpm: pnpmPackages(),
     bun: bunPackages(),
     cargo: cargoPackages(),
+  };
+  const binaries: Partial<Record<ProviderId, string>> = {
+    homebrew: BREW,
+    npm: NPM,
+    pnpm: PNPM,
+    bun: BUN,
+    cargo: CARGO,
   };
   const upgrades: PackageUpgrade[] = [
     upgrade("homebrew", "formula", "jq", "1.7.1", "1.8.0"),
@@ -448,13 +581,55 @@ function createState(): DemoState {
     upgrade("bun", "globalPackage", "wrangler", "3.92.0", "3.93.0"),
   ];
   return {
+    platform: "darwin",
+    providers: ["homebrew", "npm", "pnpm", "bun", "cargo"],
+    binaries,
+    shell: ZSH,
     packages,
     upgrades,
-    installers: demoInstallers(),
+    installers: demoInstallers("darwin"),
     details: demoDetails(),
     remote: demoRemote(),
-    snapshots: snapshots(packages),
+    snapshots: buildSnapshots({ packages, binaries }),
   };
+}
+
+function linuxState(): DemoState {
+  const packages: Partial<Record<ProviderId, InstalledPackage[]>> = {
+    apt: aptPackages(),
+    flatpak: flatpakPackages(),
+    npm: npmPackages(LINUX_MODULES),
+    cargo: cargoPackages(),
+  };
+  const binaries: Partial<Record<ProviderId, string>> = {
+    apt: APT,
+    flatpak: FLATPAK,
+    npm: LINUX_NPM,
+    cargo: CARGO,
+  };
+  const upgrades: PackageUpgrade[] = [
+    upgrade("apt", "systemPackage", "curl", "8.5.0", "8.9.1"),
+    upgrade("apt", "systemPackage", "git", "2.43.0", "2.45.2"),
+    upgrade("flatpak", "flatpak", "org.mozilla.firefox", "128.5.0", "133.0"),
+    upgrade("flatpak", "flatpak", "com.visualstudio.code", "1.95.3", "1.96.0"),
+    upgrade("npm", "globalPackage", "typescript", "5.7.2", "5.7.3"),
+  ];
+  return {
+    platform: "linux",
+    providers: ["apt", "flatpak", "npm", "cargo"],
+    binaries,
+    shell: BASH,
+    packages,
+    upgrades,
+    installers: demoInstallers("linux"),
+    details: linuxDetails(),
+    remote: linuxRemote(),
+    snapshots: buildSnapshots({ packages, binaries }),
+  };
+}
+
+function createState(platform: DemoPlatform): DemoState {
+  return platform === "linux" ? linuxState() : darwinState();
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +658,10 @@ function validPackageName(name: string): boolean {
 
 function asProviderId(provider: string): ProviderId {
   switch (provider) {
+    case "apt":
+    case "dnf":
+    case "pacman":
+    case "flatpak":
     case "homebrew":
     case "npm":
     case "pnpm":
@@ -494,34 +673,35 @@ function asProviderId(provider: string): ProviderId {
   }
 }
 
-function providerBinary(provider: ProviderId): string {
-  switch (provider) {
-    case "homebrew":
-      return BREW;
-    case "npm":
-      return NPM;
-    case "pnpm":
-      return PNPM;
-    case "bun":
-      return BUN;
-    case "cargo":
-      return CARGO;
-  }
+function binaryFor(state: DemoState, provider: ProviderId): string {
+  const binary = state.binaries[provider];
+  if (!binary) throw new Error(`gestor no disponible en esta máquina: ${provider}`);
+  return binary;
 }
 
 function brewFlag(kind: PackageKind): string {
   return kind === "cask" ? "--cask" : "--formula";
 }
 
-function shellCommand(line: string, summary: string): PlannedCommandDto {
-  return command([ZSH, "-lc", line], summary);
+function shellCommand(state: DemoState, line: string, summary: string): PlannedCommandDto {
+  return command([state.shell, "-lc", line], summary);
 }
 
-function findPackage(state: DemoState, provider: ProviderId, kind: PackageKind, name: string): InstalledPackage | null {
-  return state.packages[provider].find((pkg) => pkg.name === name && pkg.kind === kind) ?? null;
+function findPackage(
+  state: DemoState,
+  provider: ProviderId,
+  kind: PackageKind,
+  name: string
+): InstalledPackage | null {
+  return (state.packages[provider] ?? []).find((pkg) => pkg.name === name && pkg.kind === kind) ?? null;
 }
 
-function findUpgrade(state: DemoState, provider: ProviderId, kind: PackageKind, name: string): PackageUpgrade | null {
+function findUpgrade(
+  state: DemoState,
+  provider: ProviderId,
+  kind: PackageKind,
+  name: string
+): PackageUpgrade | null {
   return state.upgrades.find((row) => row.provider === provider && row.kind === kind && row.name === name) ?? null;
 }
 
@@ -529,14 +709,31 @@ function findInstaller(state: DemoState, id: string): CurlInstallerStatus | null
   return state.installers.find((row) => row.id === id) ?? null;
 }
 
-function upgradeCommand(provider: ProviderId, pkg: InstalledPackage): PlannedCommandDto {
-  const binary = providerBinary(provider);
+function upgradeCommand(state: DemoState, provider: ProviderId, pkg: InstalledPackage): PlannedCommandDto {
+  const binary = binaryFor(state, provider);
   switch (provider) {
     case "homebrew":
       return command(
         [binary, "upgrade", brewFlag(pkg.kind), "--", pkg.name],
         `Actualizar ${pkg.name} con Homebrew`
       );
+    case "apt":
+      return command(
+        ["sudo", "-n", "apt", "install", "-y", "--only-upgrade", "--", pkg.name],
+        `Actualizar ${pkg.name} con apt`
+      );
+    case "dnf":
+      return command(
+        ["sudo", "-n", "dnf", "upgrade", "-y", "--", pkg.name],
+        `Actualizar ${pkg.name} con dnf`
+      );
+    case "pacman":
+      return command(
+        ["sudo", "-n", "pacman", "-S", "--noconfirm", "--", pkg.name],
+        `Actualizar ${pkg.name} con pacman`
+      );
+    case "flatpak":
+      return command([binary, "update", "-y", pkg.name], `Actualizar ${pkg.name} con Flatpak`);
     case "npm":
       return command(
         [binary, "install", "--global", "--", `${pkg.name}@latest`],
@@ -554,21 +751,47 @@ function upgradeCommand(provider: ProviderId, pkg: InstalledPackage): PlannedCom
   }
 }
 
+/**
+ * Managers whose whole inventory is updated by one command, so "update all"
+ * stays one confirmed command instead of one per package.
+ */
+function upgradeAllCommand(state: DemoState, provider: ProviderId): PlannedCommandDto | null {
+  switch (provider) {
+    case "apt":
+      return command(["sudo", "-n", "apt", "upgrade", "-y"], "Actualizar el sistema con apt");
+    case "dnf":
+      return command(["sudo", "-n", "dnf", "upgrade", "-y"], "Actualizar el sistema con dnf");
+    case "pacman":
+      return command(
+        ["sudo", "-n", "pacman", "-Syu", "--noconfirm"],
+        "Actualizar el sistema con pacman"
+      );
+    case "flatpak":
+      return command([binaryFor(state, "flatpak"), "update", "-y"], "Actualizar las apps Flatpak");
+    default:
+      return null;
+  }
+}
+
 function upgradeAllCommands(state: DemoState, provider: ProviderId | null): PlannedCommandDto[] {
-  const providers: ProviderId[] = provider
-    ? [provider]
-    : ["homebrew", "npm", "pnpm", "bun", "cargo"];
+  const providers: ProviderId[] = provider ? [provider] : state.providers;
   const commands: PlannedCommandDto[] = [];
   for (const id of providers) {
-    // One command per package, sorted by name: a single failure does not abort
-    // the rest, which is what the Rust engine plans too.
     const pending = state.upgrades
       .filter((row) => row.provider === id && !row.pinned)
       .slice()
       .sort((left, right) => byName(left.name, right.name));
+    if (pending.length === 0) continue;
+    const batch = upgradeAllCommand(state, id);
+    if (batch) {
+      commands.push(batch);
+      continue;
+    }
+    // One command per package, sorted by name: a single failure does not abort
+    // the rest, which is what the Rust engine plans too.
     for (const row of pending) {
       const pkg = findPackage(state, row.provider, row.kind, row.name);
-      if (pkg) commands.push(upgradeCommand(id, pkg));
+      if (pkg) commands.push(upgradeCommand(state, id, pkg));
     }
   }
   return commands;
@@ -580,6 +803,80 @@ function byName(left: string, right: string): number {
   if (a !== b) return a < b ? -1 : 1;
   if (left === right) return 0;
   return left < right ? -1 : 1;
+}
+
+function uninstallCommand(state: DemoState, provider: ProviderId, pkg: InstalledPackage): PlannedCommandDto {
+  const binary = binaryFor(state, provider);
+  switch (provider) {
+    case "homebrew":
+      return command(
+        [binary, "uninstall", brewFlag(pkg.kind), "--", pkg.name],
+        `Desinstalar ${pkg.name} con Homebrew`
+      );
+    case "apt":
+      return command(
+        ["sudo", "-n", "apt", "remove", "-y", "--", pkg.name],
+        `Desinstalar ${pkg.name} con apt`
+      );
+    case "dnf":
+      return command(
+        ["sudo", "-n", "dnf", "remove", "-y", "--", pkg.name],
+        `Desinstalar ${pkg.name} con dnf`
+      );
+    case "pacman":
+      return command(
+        ["sudo", "-n", "pacman", "-R", "--noconfirm", "--", pkg.name],
+        `Desinstalar ${pkg.name} con pacman`
+      );
+    case "flatpak":
+      return command([binary, "uninstall", "-y", pkg.name], `Desinstalar ${pkg.name} con Flatpak`);
+    case "npm":
+      return command([binary, "uninstall", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con npm`);
+    case "pnpm":
+      return command([binary, "remove", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con pnpm`);
+    case "bun":
+      return command([binary, "remove", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con bun`);
+    case "cargo":
+      return command([binary, "uninstall", "--", pkg.name], `Desinstalar ${pkg.name} con cargo`);
+  }
+}
+
+function installCommand(
+  state: DemoState,
+  provider: ProviderId,
+  kind: PackageKind,
+  name: string
+): PlannedCommandDto {
+  const binary = binaryFor(state, provider);
+  switch (provider) {
+    case "homebrew":
+      return command(
+        [binary, "install", brewFlag(kind), "--", name],
+        `Instalar ${name} con Homebrew`
+      );
+    case "apt":
+      return command(["sudo", "-n", "apt", "install", "-y", "--", name], `Instalar ${name} con apt`);
+    case "dnf":
+      return command(["sudo", "-n", "dnf", "install", "-y", "--", name], `Instalar ${name} con dnf`);
+    case "pacman":
+      return command(
+        ["sudo", "-n", "pacman", "-S", "--noconfirm", "--", name],
+        `Instalar ${name} con pacman`
+      );
+    case "flatpak":
+      return command(
+        [binary, "install", "--user", "-y", "flathub", name],
+        `Instalar ${name} con Flatpak`
+      );
+    case "npm":
+      return command([binary, "install", "--global", "--", name], `Instalar ${name} con npm`);
+    case "pnpm":
+      return command([binary, "add", "--global", "--", name], `Instalar ${name} con pnpm`);
+    case "bun":
+      return command([binary, "add", "--global", "--", name], `Instalar ${name} con bun`);
+    case "cargo":
+      return command([binary, "install", "--locked", "--", name], `Instalar ${name} con cargo`);
+  }
 }
 
 function planFor(state: DemoState, action: ActionSpec): PlanResult {
@@ -599,7 +896,7 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
       return {
         title: `Actualizar ${pkg.name}`,
         warning,
-        commands: [upgradeCommand(action.provider, pkg)],
+        commands: [upgradeCommand(state, action.provider, pkg)],
       };
     }
     case "uninstall": {
@@ -608,62 +905,17 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
       }
       const pkg = findPackage(state, action.provider, action.pkg_kind, action.name);
       if (!pkg) throw new Error("el paquete no existe o el comando no coincide");
-      let planned: PlannedCommandDto;
-      switch (action.provider) {
-        case "homebrew":
-          planned = command(
-            [BREW, "uninstall", brewFlag(pkg.kind), "--", pkg.name],
-            `Desinstalar ${pkg.name} con Homebrew`
-          );
-          break;
-        case "npm":
-          planned = command([NPM, "uninstall", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con npm`);
-          break;
-        case "pnpm":
-          planned = command([PNPM, "remove", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con pnpm`);
-          break;
-        case "bun":
-          planned = command([BUN, "remove", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con bun`);
-          break;
-        case "cargo":
-          planned = command([CARGO, "uninstall", "--", pkg.name], `Desinstalar ${pkg.name} con cargo`);
-          break;
-      }
-      return { title: `Desinstalar ${pkg.name}`, warning: null, commands: [planned] };
+      return { title: `Desinstalar ${pkg.name}`, warning: null, commands: [uninstallCommand(state, action.provider, pkg)] };
     }
     case "install": {
       if (!validPackageName(action.name)) {
         throw new Error("el nombre del paquete no es válido");
       }
-      const binary = providerBinary(action.provider);
-      let planned: PlannedCommandDto;
-      switch (action.provider) {
-        case "homebrew":
-          planned = command(
-            [binary, "install", brewFlag(action.pkg_kind), "--", action.name],
-            `Instalar ${action.name} con Homebrew`
-          );
-          break;
-        case "npm":
-          planned = command(
-            [binary, "install", "--global", "--", action.name],
-            `Instalar ${action.name} con npm`
-          );
-          break;
-        case "pnpm":
-          planned = command([binary, "add", "--global", "--", action.name], `Instalar ${action.name} con pnpm`);
-          break;
-        case "bun":
-          planned = command([binary, "add", "--global", "--", action.name], `Instalar ${action.name} con bun`);
-          break;
-        case "cargo":
-          planned = command(
-            [binary, "install", "--locked", "--", action.name],
-            `Instalar ${action.name} con cargo`
-          );
-          break;
-      }
-      return { title: `Instalar ${action.name}`, warning: null, commands: [planned] };
+      return {
+        title: `Instalar ${action.name}`,
+        warning: null,
+        commands: [installCommand(state, action.provider, action.pkg_kind, action.name)],
+      };
     }
     case "upgrade_all": {
       const commands = upgradeAllCommands(state, action.provider);
@@ -697,7 +949,7 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
         const pending = findUpgrade(state, provider, item.pkg_kind, item.name);
         if (!pending) throw new Error(`${item.name} no tiene una actualización pendiente`);
         names.push(item.name);
-        commands.push(upgradeCommand(provider, pkg));
+        commands.push(upgradeCommand(state, provider, pkg));
       }
       return {
         title:
@@ -715,7 +967,7 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
       return {
         title: `Instalar ${entry.name}`,
         warning: null,
-        commands: [shellCommand(entry.command, `Ejecutar el instalador oficial de ${entry.name}`)],
+        commands: [shellCommand(state, entry.command, `Ejecutar el instalador oficial de ${entry.name}`)],
       };
     }
     case "curl_uninstall": {
@@ -729,6 +981,7 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
         warning: null,
         commands: [
           shellCommand(
+            state,
             entry.uninstall_command,
             `Quitar ${entry.name} con su desinstalador oficial`
           ),
@@ -801,6 +1054,24 @@ function formatKb(kb: number): string {
   return `${kb.toFixed(1)} KB`;
 }
 
+/** Where a freshly installed package would land, for the demo's detail line. */
+function installLocation(state: DemoState, provider: ProviderId, name: string): string {
+  switch (provider) {
+    case "homebrew":
+      return `/opt/homebrew/Cellar/${name}/latest`;
+    case "apt":
+      return `/usr/bin/${name}`;
+    case "flatpak":
+      return `~/.local/share/flatpak/app/${name}`;
+    case "cargo":
+      return `~/.cargo/bin/${name}`;
+    default:
+      return state.platform === "darwin"
+        ? `${HOMEBREW_MODULES}/${name}`
+        : `${LINUX_MODULES}/${name}`;
+  }
+}
+
 function applyAction(state: DemoState, action: ActionSpec): void {
   switch (action.kind) {
     case "upgrade": {
@@ -815,38 +1086,30 @@ function applyAction(state: DemoState, action: ActionSpec): void {
     case "uninstall": {
       const pkg = findPackage(state, action.provider, action.pkg_kind, action.name);
       if (!pkg) return;
-      state.packages[action.provider] = state.packages[action.provider].filter(
+      state.packages[action.provider] = (state.packages[action.provider] ?? []).filter(
         (row) => row.id !== pkg.id
       );
       state.upgrades = state.upgrades.filter((row) => row.id !== pkg.id);
       return;
     }
     case "install": {
-      const known = state.remote[action.provider].find((row) => row.name === action.name);
-      const binary = providerBinary(action.provider);
-      const location =
-        action.provider === "homebrew"
-          ? `/opt/homebrew/Cellar/${action.name}/latest`
-          : action.provider === "cargo"
-            ? `~/.cargo/bin/${action.name}`
-            : `/opt/homebrew/lib/node_modules/${action.name}`;
+      const known = (state.remote[action.provider] ?? []).find((row) => row.name === action.name);
+      const list = state.packages[action.provider] ?? [];
       state.packages[action.provider] = [
-        ...state.packages[action.provider],
+        ...list,
         installed(
           action.provider,
           action.pkg_kind,
           action.name,
           known?.version ?? "latest",
-          known?.summary ?? `Instalado con ${binary}`,
-          location
+          known?.summary ?? `Instalado con ${binaryFor(state, action.provider)}`,
+          installLocation(state, action.provider, action.name)
         ),
       ];
       return;
     }
     case "upgrade_all": {
-      const providers: ProviderId[] = action.provider
-        ? [action.provider]
-        : ["homebrew", "npm", "pnpm", "bun", "cargo"];
+      const providers: ProviderId[] = action.provider ? [action.provider] : state.providers;
       for (const provider of providers) {
         for (const pending of state.upgrades.filter((row) => row.provider === provider && !row.pinned)) {
           const pkg = findPackage(state, pending.provider, pending.kind, pending.name);
@@ -889,15 +1152,24 @@ function applyAction(state: DemoState, action: ActionSpec): void {
   }
 }
 
+function clonePackages(
+  packages: Partial<Record<ProviderId, InstalledPackage[]>>
+): Partial<Record<ProviderId, InstalledPackage[]>> {
+  const copy: Partial<Record<ProviderId, InstalledPackage[]>> = {};
+  for (const [id, list] of Object.entries(packages)) {
+    if (!list) continue;
+    copy[id as ProviderId] = list.map((pkg) => ({ ...pkg }));
+  }
+  return copy;
+}
+
 function cloneState(state: DemoState): DemoState {
   return {
-    packages: {
-      homebrew: state.packages.homebrew.map((pkg) => ({ ...pkg })),
-      npm: state.packages.npm.map((pkg) => ({ ...pkg })),
-      pnpm: state.packages.pnpm.map((pkg) => ({ ...pkg })),
-      bun: state.packages.bun.map((pkg) => ({ ...pkg })),
-      cargo: state.packages.cargo.map((pkg) => ({ ...pkg })),
-    },
+    platform: state.platform,
+    providers: [...state.providers],
+    binaries: { ...state.binaries },
+    shell: state.shell,
+    packages: clonePackages(state.packages),
     upgrades: state.upgrades.map((row) => ({ ...row })),
     installers: state.installers.map((row) => ({ ...row })),
     details: state.details,
@@ -911,9 +1183,13 @@ function cloneState(state: DemoState): DemoState {
 // ---------------------------------------------------------------------------
 
 class DemoClient implements BackendClient {
-  private state: DemoState = createState();
+  private state: DemoState;
   private runners = new Set<Runner>();
   private closed = false;
+
+  constructor(options: DemoOptions = {}) {
+    this.state = createState(options.platform ?? defaultDemoPlatform());
+  }
 
   scan(onEvent: (event: EngineEvent) => void): { cancel(): void; done: Promise<void> } {
     const runner = this.track(makeRunner());
@@ -921,21 +1197,30 @@ class DemoClient implements BackendClient {
       if (!this.closed) onEvent(event);
     };
     const done = (async () => {
-      const providers: ProviderId[] = ["homebrew", "npm", "pnpm", "bun", "cargo"];
+      // The engine announces which managers this machine has before scanning, so
+      // the sidebar can be exact from the first frame.
+      const providers: ProviderId[] = [...this.state.providers];
+      emit({ event: "hello", version: DEMO_VERSION, providers });
       for (const provider of providers) {
         if (runner.cancelled) break;
         emit({ event: "scan_progress", stage: "providers", current: provider });
         await runner.sleep(70);
         if (runner.cancelled) break;
+        const previous = this.state.snapshots[provider];
+        if (!previous) continue;
         const snapshot = {
-          ...this.state.snapshots[provider],
-          package_count: this.state.packages[provider].length,
+          ...previous,
+          package_count: (this.state.packages[provider] ?? []).length,
         };
         this.state.snapshots[provider] = snapshot;
         emit({ event: "provider_snapshot", snapshot });
         await runner.sleep(70);
         if (runner.cancelled) break;
-        emit({ event: "packages", provider, items: this.state.packages[provider].map((pkg) => ({ ...pkg })) });
+        emit({
+          event: "packages",
+          provider,
+          items: (this.state.packages[provider] ?? []).map((pkg) => ({ ...pkg })),
+        });
         await runner.sleep(30);
       }
       if (!runner.cancelled) {
@@ -964,18 +1249,9 @@ class DemoClient implements BackendClient {
     await new Promise((resolve) => setTimeout(resolve, 70));
     const known = this.state.details[pkg.name];
     const pending = findUpgrade(this.state, pkg.provider, pkg.kind, pkg.name);
-    const homepage =
-      known?.homepage ??
-      (pkg.provider === "homebrew"
-        ? pkg.kind === "cask"
-          ? `https://formulae.brew.sh/cask/${pkg.name}`
-          : `https://formulae.brew.sh/formula/${pkg.name}`
-        : pkg.provider === "cargo"
-          ? `https://crates.io/crates/${pkg.name}`
-          : `https://www.npmjs.com/package/${pkg.name}`);
     return {
       summary: pkg.summary,
-      homepage,
+      homepage: known?.homepage ?? defaultHomepage(pkg),
       location: pkg.location,
       dependencies: known?.dependencies ?? [],
       pinned: pending?.pinned ?? false,
@@ -992,7 +1268,7 @@ class DemoClient implements BackendClient {
     }
     await new Promise((resolve) => setTimeout(resolve, 90));
     const lower = text.toLowerCase();
-    return this.state.remote[provider]
+    return (this.state.remote[provider] ?? [])
       .filter((row) => row.name.toLowerCase().includes(lower) || row.summary.toLowerCase().includes(lower))
       .map((row) => ({ ...row }))
       .slice(0, 12);
@@ -1112,6 +1388,28 @@ class DemoClient implements BackendClient {
   }
 }
 
+/** Official-ish homepage a demo package would link to. */
+function defaultHomepage(pkg: InstalledPackage): string {
+  switch (pkg.provider) {
+    case "homebrew":
+      return pkg.kind === "cask"
+        ? `https://formulae.brew.sh/cask/${pkg.name}`
+        : `https://formulae.brew.sh/formula/${pkg.name}`;
+    case "apt":
+      return `https://packages.debian.org/${pkg.name}`;
+    case "dnf":
+      return `https://packages.fedoraproject.org/pkgs/${pkg.name}`;
+    case "pacman":
+      return `https://archlinux.org/packages/?q=${pkg.name}`;
+    case "flatpak":
+      return `https://flathub.org/apps/${pkg.name}`;
+    case "cargo":
+      return `https://crates.io/crates/${pkg.name}`;
+    default:
+      return `https://www.npmjs.com/package/${pkg.name}`;
+  }
+}
+
 function planLabel(action: ActionSpec, entry: PlannedCommandDto): string {
   switch (action.kind) {
     case "upgrade":
@@ -1130,17 +1428,30 @@ function planLabel(action: ActionSpec, entry: PlannedCommandDto): string {
 /** The version string shown in `--demo`'s header. */
 export const DEMO_ENGINE_VERSION = DEMO_VERSION;
 
-/** Creates the standalone demo backend. Touches nothing on this machine. */
-export function createDemoClient(): BackendClient {
-  return new DemoClient();
+/**
+ * Creates the standalone demo backend. Touches nothing on this machine.
+ *
+ * Without `options.platform` it simulates the machine it runs on, so Linux users
+ * see apt and Flatpak instead of Homebrew.
+ */
+export function createDemoClient(options: DemoOptions = {}): BackendClient {
+  return new DemoClient(options);
 }
 
 /** A copy of the demo catalog, handy for tests and previews. */
-export function demoCatalog(): {
-  packages: Record<ProviderId, InstalledPackage[]>;
+export function demoCatalog(options: DemoOptions = {}): {
+  platform: DemoPlatform;
+  providers: ProviderId[];
+  packages: Partial<Record<ProviderId, InstalledPackage[]>>;
   upgrades: PackageUpgrade[];
   installers: CurlInstallerStatus[];
 } {
-  const state = cloneState(createState());
-  return { packages: state.packages, upgrades: state.upgrades, installers: state.installers };
+  const state = cloneState(createState(options.platform ?? defaultDemoPlatform()));
+  return {
+    platform: state.platform,
+    providers: state.providers,
+    packages: state.packages,
+    upgrades: state.upgrades,
+    installers: state.installers,
+  };
 }

@@ -1,12 +1,12 @@
 import { Box, Text, useRect, type Color, type NodeHandle, type Rect, type Root, type Style } from "@zenbu-labs/pixel";
 import { Fragment, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { hostname } from "node:os";
-import { PROVIDER_IDS, SECTION, SECTIONS } from "../core/categories";
+import { PROVIDER_IDS, SECTION, visibleSections } from "../core/categories";
 import { kindLabel, plural, tilde } from "../core/format";
 import { findUpgradeFor } from "../core/ordering";
 import type { InstalledPackage, PackageDetails, PackageUpgrade, ProviderId, SectionId, SortMode, KindFilter } from "../core/types";
 import { BAR_ROWS, HEADROOM_ROWS, ProgressBarCanvas, type ProgressBarModel } from "./bar";
-import { Store, extractSuggestedCommands, type RowItem, type StoreState } from "./store";
+import { MAX_ROWS, Store, extractSuggestedCommands, type RowItem, type StoreState } from "./store";
 
 const BG: [number, number, number] = [0, 0, 0];
 const FG = "#ececec";
@@ -22,8 +22,18 @@ const GREEN_RGB: [number, number, number] = [74, 222, 128];
 const AMBER_RGB: [number, number, number] = [251, 191, 36];
 const CYAN_RGB: [number, number, number] = [34, 211, 238];
 
+/** Width of n monospace characters. */
+const ch = (fs: number, n: number): number => fs * 0.6 * n;
+
+/** How this machine is named in the interface. */
+const MACHINE = process.platform === "darwin" ? "este Mac" : "este equipo Linux";
+
 const SECTION_LABEL: Record<SectionId, string> = {
     overview: "Resumen",
+    apt: "apt",
+    dnf: "dnf",
+    pacman: "pacman",
+    flatpak: "Flatpak",
     homebrew: "Homebrew",
     npm: "npm",
     pnpm: "pnpm",
@@ -33,7 +43,11 @@ const SECTION_LABEL: Record<SectionId, string> = {
 };
 
 const SECTION_BLURB: Record<SectionId, string> = {
-    overview: "Actualizaciones pendientes en todos los gestores de este Mac.",
+    overview: `Actualizaciones pendientes en todos los gestores de ${MACHINE}.`,
+    apt: "Paquetes del sistema Debian y Ubuntu gestionados con apt.",
+    dnf: "Paquetes del sistema Fedora y RHEL gestionados con dnf.",
+    pacman: "Paquetes del sistema Arch Linux gestionados con pacman.",
+    flatpak: "Aplicaciones Flatpak instaladas desde flathub.",
     homebrew: "Fórmulas y casks administrados con brew.",
     npm: "Paquetes globales de Node.js con npm.",
     pnpm: "Paquetes globales con almacén compartido pnpm.",
@@ -43,10 +57,15 @@ const SECTION_BLURB: Record<SectionId, string> = {
 };
 
 const SORT_LABEL: Record<SortMode, string> = { updatesFirst: "updates primero", name: "por nombre", version: "por versión" };
-const KIND_LABEL: Record<KindFilter, string> = { all: "todos", formula: "fórmulas", cask: "casks", globalPackage: "global", tool: "tools" };
-
-/** Width of n monospace characters. */
-const ch = (fs: number, n: number): number => fs * 0.6 * n;
+const KIND_LABEL: Record<KindFilter, string> = {
+    all: "todos",
+    formula: "fórmulas",
+    cask: "casks",
+    globalPackage: "global",
+    tool: "tools",
+    systemPackage: "sistema",
+    flatpak: "flatpak",
+};
 
 const rgba = (c: [number, number, number], a: number): [number, number, number, number] => [
     c[0],
@@ -616,7 +635,7 @@ function Sidebar(ctx: Ctx) {
             <T fs={fs} color={state.pane === "sidebar" ? MUTED : FAINT} style={{ margin: { bottom: fs * 0.35, left: ch(fs, 2) } }}>
                 gestores
             </T>
-            {SECTIONS.map((section) => (
+            {visibleSections(state.scan).map((section) => (
                 <SectionLine key={section.id} {...ctx} id={section.id} />
             ))}
             <Box style={{ flexGrow: 1 }} />
@@ -1223,7 +1242,7 @@ function LogPanel({ state, store, fs }: Ctx) {
 
 function MainPane(ctx: Ctx) {
     const { state, store, fs } = ctx;
-    const entries = store.entries();
+    const { rows: entries, total, hidden } = store.entriesInfo();
     const rows = useRef<(NodeHandle | null)[]>([]);
     useEffect(() => {
         rows.current[state.row]?.scrollIntoView(false);
@@ -1261,6 +1280,15 @@ function MainPane(ctx: Ctx) {
                             ))}
                         </Box>
                     )}
+                    {hidden > 0 ? (
+                        <T
+                            fs={fs}
+                            color={AMBER}
+                            style={{ flexShrink: 0, margin: { top: fs * 0.5, left: ch(fs, 3) }, ellipsis: true }}
+                        >
+                            {`Mostrando ${MAX_ROWS} de ${total} · usa / para filtrar`}
+                        </T>
+                    ) : null}
                 </Fragment>
             )}
             <LogPanel {...ctx} />

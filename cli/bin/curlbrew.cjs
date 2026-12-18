@@ -25,20 +25,25 @@ const pkg = (() => {
 })();
 const version = pkg.version || "0.0.0";
 
-const HELP = `curlbrew: see what your Mac's package managers have installed, and update it.
+const HELP = `curlbrew: see what your macOS or Linux package managers have installed, and update it.
 
 Usage: curlbrew [options]
 
   (no options)   Open the interactive view. Needs a terminal with kitty
-                 graphics (Ghostty, kitty, iTerm2, WezTerm); other terminals
-                 get a simpler character view.
+                 graphics (Ghostty, kitty, WezTerm, Konsole, iTerm2); other
+                 terminals get a simpler character view.
   --dry-run      Interactive view, but updates only pretend: nothing is executed.
-  --demo         Interactive view on a made-up catalog. Reads and changes nothing.
+  --demo         Interactive view on a made-up catalog for this machine.
+                 Reads and changes nothing.
+  --demo-linux   Same demo, but a made-up Linux box (apt, Flatpak, npm, cargo).
+                 Combines with --demo, --plain, --json and --export.
   --plain        Print a text summary of managers, packages and updates, then exit.
   --json         Print the inventory and updates as JSON, then exit.
   --export       Print a deterministic reinstall manifest as JSON, then exit.
   -v, --version  Show the version.
   -h, --help     Show this help.
+
+Managers: Homebrew, apt, dnf, pacman, Flatpak, npm, pnpm, bun and cargo.
 `;
 
 function main() {
@@ -52,7 +57,7 @@ function main() {
     return 0;
   }
 
-  const known = new Set(["--dry-run", "--demo", "--plain", "--json", "--export"]);
+  const known = new Set(["--dry-run", "--demo", "--demo-linux", "--plain", "--json", "--export"]);
   const unknown = args.find((arg) => !known.has(arg));
   if (unknown) {
     process.stderr.write(`curlbrew: unknown option ${unknown}\n\n${HELP}`);

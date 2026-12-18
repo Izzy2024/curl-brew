@@ -19,8 +19,41 @@ const { compareVersions, cleanName, kindLabel, plural, tilde, truncate } = requi
 const { arrangePackages, availableKinds, nextKindFilter, nextSort } = require(dist("core", "ordering.js"));
 const { createDemoClient } = require(dist("core", "demo.js"));
 const { emptyScanSnapshot, indexUpgrades } = require(dist("core", "types.js"));
-const { SECTIONS, SECTION, PROVIDER_IDS } = require(dist("core", "categories.js"));
+const {
+  SECTIONS,
+  SECTION,
+  PROVIDER_IDS,
+  activeProviderIds,
+  defaultProviderIds,
+  visibleSections,
+} = require(dist("core", "categories.js"));
 const { findEngineBinary, MISSING_ENGINE_MESSAGE } = require(dist("core", "engine.js"));
+
+/** The macOS demo catalog, pinned so the suite does not depend on the host OS. */
+const MAC = { platform: "darwin" };
+const LINUX = { platform: "linux" };
+
+function demoClient(options = MAC) {
+  return createDemoClient(options);
+}
+
+/**
+ * Loads the TUI store without Pixel's root module, which needs Electron.
+ * Only the clipboard boundary is replaced; the Store stays real.
+ */
+function loadStoreModule() {
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "@zenbu-labs/pixel") return { setClipboard: () => undefined };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    return require(dist("ui", "store.js"));
+  } finally {
+    Module._load = originalLoad;
+  }
+}
 
 function runBin(args, env = {}) {
   return spawnSync(process.execPath, [path.join(ROOT, "bin", "curlbrew.cjs"), ...args], {
@@ -214,12 +247,38 @@ describe("categories", () => {
   test("sections are ordered and complete", () => {
     assert.deepEqual(
       SECTIONS.map((section) => section.id),
-      ["overview", "homebrew", "npm", "pnpm", "bun", "cargo", "installers"]
+      [
+        "overview",
+        "apt",
+        "dnf",
+        "pacman",
+        "flatpak",
+        "homebrew",
+        "npm",
+        "pnpm",
+        "bun",
+        "cargo",
+        "installers",
+      ]
     );
     assert.deepEqual(SECTION.overview.color, [251, 191, 36]);
     assert.deepEqual(SECTION.cargo.color, [245, 158, 11]);
     assert.deepEqual(SECTION.installers.color, [34, 211, 238]);
-    assert.deepEqual(PROVIDER_IDS, ["homebrew", "npm", "pnpm", "bun", "cargo"]);
+    assert.deepEqual(SECTION.apt.color, [235, 87, 87]);
+    assert.deepEqual(SECTION.dnf.color, [59, 130, 246]);
+    assert.deepEqual(SECTION.pacman.color, [23, 147, 209]);
+    assert.deepEqual(SECTION.flatpak.color, [139, 92, 246]);
+    assert.deepEqual(PROVIDER_IDS, [
+      "apt",
+      "dnf",
+      "pacman",
+      "flatpak",
+      "homebrew",
+      "npm",
+      "pnpm",
+      "bun",
+      "cargo",
+    ]);
     for (const section of SECTIONS) {
       assert.ok(section.name.length > 0);
       assert.ok(section.blurb.length > 0);
@@ -233,6 +292,75 @@ describe("categories", () => {
     assert.deepEqual(scan.packages, {});
     assert.deepEqual(scan.upgrades, {});
     assert.deepEqual(scan.installers, []);
+  });
+});
+
+describe("platform sections", () => {
+  test("macOS shows five managers, never apt/dnf/pacman/flatpak", () => {
+    assert.deepEqual(defaultProviderIds("darwin"), ["homebrew", "npm", "pnpm", "bun", "cargo"]);
+
+    const scanning = emptyScanSnapshot();
+    assert.deepEqual(activeProviderIds(scanning, "darwin"), ["homebrew", "npm", "pnpm", "bun", "cargo"]);
+    assert.deepEqual(
+      visibleSections(scanning, "darwin").map((section) => section.id),
+      ["overview", "homebrew", "npm", "pnpm", "bun", "cargo", "installers"]
+    );
+
+    const hello = emptyScanSnapshot();
+    hello.providers = ["homebrew", "npm", "cargo"];
+    assert.deepEqual(activeProviderIds(hello, "darwin"), ["homebrew", "npm", "cargo"]);
+    const sections = visibleSections(hello, "darwin").map((section) => section.id);
+    assert.deepEqual(sections, ["overview", "homebrew", "npm", "cargo", "installers"]);
+    for (const absent of ["apt", "dnf", "pacman", "flatpak"]) {
+      assert.ok(!sections.includes(absent), `${absent} has no business on a Mac`);
+    }
+  });
+
+  test("Linux follows the engine's hello and falls back to the snapshots it has", () => {
+    assert.deepEqual(defaultProviderIds("linux"), PROVIDER_IDS);
+    assert.deepEqual(activeProviderIds(emptyScanSnapshot(), "linux"), PROVIDER_IDS);
+
+    const hello = emptyScanSnapshot();
+    hello.providers = ["npm", "apt", "flatpak", "cargo"];
+    // Canonical order, no matter what order the engine reported.
+    assert.deepEqual(activeProviderIds(hello, "linux"), ["apt", "flatpak", "npm", "cargo"]);
+    assert.deepEqual(
+      visibleSections(hello, "linux").map((section) => section.id),
+      ["overview", "apt", "flatpak", "npm", "cargo", "installers"]
+    );
+
+    // No hello yet, but snapshots already arrived: those are the managers present.
+    const snapshotted = emptyScanSnapshot();
+    snapshotted.snapshots = {
+      flatpak: {
+        id: "flatpak",
+        name: "Flatpak",
+        status: "available",
+        version: "1.14.10",
+        binary: "/usr/bin/flatpak",
+        expected_binary: null,
+        error: null,
+        package_count: 1,
+        load_error: null,
+      },
+      npm: {
+        id: "npm",
+        name: "npm",
+        status: "available",
+        version: "10.9.0",
+        binary: "/usr/bin/npm",
+        expected_binary: null,
+        error: null,
+        package_count: 1,
+        load_error: null,
+      },
+    };
+    assert.deepEqual(activeProviderIds(snapshotted, "linux"), ["flatpak", "npm"]);
+
+    // A hello that lists nothing unknown keeps the platform default.
+    const empty = emptyScanSnapshot();
+    empty.providers = [];
+    assert.deepEqual(activeProviderIds(empty, "darwin"), defaultProviderIds("darwin"));
   });
 });
 
@@ -254,17 +382,19 @@ describe("engine discovery", () => {
 
 describe("demo backend", () => {
   test("scan streams snapshots, packages, installers and upgrades", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const events = await scanOnce(client);
       const kinds = events.map((event) => event.event);
-      assert.equal(kinds[0], "scan_progress");
+      assert.equal(kinds[0], "hello");
+      assert.deepEqual(events[0].providers, ["homebrew", "npm", "pnpm", "bun", "cargo"]);
+      assert.equal(kinds[1], "scan_progress");
       assert.equal(kinds[kinds.length - 1], "scan_done");
 
       const snapshots = events.filter((event) => event.event === "provider_snapshot");
       assert.deepEqual(
         snapshots.map((event) => event.snapshot.id),
-        PROVIDER_IDS
+        ["homebrew", "npm", "pnpm", "bun", "cargo"]
       );
       for (const snapshot of snapshots) {
         assert.equal(snapshot.snapshot.status, "available");
@@ -297,7 +427,7 @@ describe("demo backend", () => {
   });
 
   test("details and search answer like the engine", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const jq = pkg("homebrew", "formula", "jq", "1.7.1", "JSON");
       const details = await client.details(jq);
@@ -320,7 +450,7 @@ describe("demo backend", () => {
   });
 
   test("plans exact verbatim commands", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const upgrade = await client.plan({
         kind: "upgrade",
@@ -448,7 +578,7 @@ describe("demo backend", () => {
   });
 
   test("execute refuses a plan that does not match expected_commands", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
       const mismatch = await collectEvents(client, action, ["rm -rf /"], true);
@@ -468,7 +598,7 @@ describe("demo backend", () => {
   });
 
   test("dry run reports every step and changes nothing", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
       const plan = await client.plan(action);
@@ -489,7 +619,7 @@ describe("demo backend", () => {
   });
 
   test("a real upgrade streams progress and marks the update done", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const action = { kind: "upgrade", provider: "homebrew", pkg_kind: "formula", name: "jq" };
       const plan = await client.plan(action);
@@ -519,7 +649,7 @@ describe("demo backend", () => {
   });
 
   test("cancel stops a running execute without applying it", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const action = { kind: "uninstall", provider: "npm", pkg_kind: "globalPackage", name: "eslint" };
       const plan = await client.plan(action);
@@ -545,7 +675,7 @@ describe("demo backend", () => {
   });
 
   test("scan can be cancelled", async () => {
-    const client = createDemoClient();
+    const client = demoClient();
     try {
       const events = [];
       const handle = client.scan((event) => events.push(event));
@@ -557,6 +687,178 @@ describe("demo backend", () => {
     } finally {
       client.close();
     }
+  });
+});
+
+describe("linux demo catalog", () => {
+  test("announces and scans an apt + Flatpak Linux machine", async () => {
+    const client = demoClient(LINUX);
+    try {
+      const events = await scanOnce(client);
+      assert.equal(events[0].event, "hello");
+      assert.deepEqual(events[0].providers, ["apt", "flatpak", "npm", "cargo"]);
+
+      const snapshots = events.filter((event) => event.event === "provider_snapshot");
+      assert.deepEqual(
+        snapshots.map((event) => event.snapshot.id),
+        ["apt", "flatpak", "npm", "cargo"]
+      );
+      for (const snapshot of snapshots) {
+        assert.equal(snapshot.snapshot.status, "available");
+        assert.ok(snapshot.snapshot.package_count > 0);
+      }
+
+      const packages = events.filter((event) => event.event === "packages");
+      assert.equal(packages.length, 4);
+      const apt = packages.find((frame) => frame.provider === "apt");
+      assert.ok(apt.items.length >= 10);
+      assert.ok(apt.items.every((item) => item.kind === "systemPackage"));
+      const flatpak = packages.find((frame) => frame.provider === "flatpak");
+      assert.ok(flatpak.items.some((item) => item.name === "org.mozilla.firefox"));
+      assert.ok(flatpak.items.some((item) => item.name === "com.visualstudio.code"));
+      assert.ok(flatpak.items.every((item) => item.kind === "flatpak"));
+      assert.ok(!packages.some((frame) => frame.provider === "homebrew"), "no brew on this box");
+      assert.ok(!packages.some((frame) => frame.provider === "pnpm"));
+
+      const upgrades = events.find((event) => event.event === "upgrades").items;
+      const aptUpdates = upgrades.filter((row) => row.provider === "apt");
+      assert.ok(aptUpdates.length >= 1 && aptUpdates.length <= 2, "apt has one or two updates");
+      assert.ok(upgrades.some((row) => row.provider === "flatpak"));
+    } finally {
+      client.close();
+    }
+  });
+
+  test("plans the Linux commands without any shell pipeline", async () => {
+    const client = demoClient(LINUX);
+    try {
+      const single = await client.plan({
+        kind: "upgrade",
+        provider: "apt",
+        pkg_kind: "systemPackage",
+        name: "curl",
+      });
+      assert.equal(single.commands[0].display, "sudo -n apt install -y --only-upgrade -- curl");
+      assert.deepEqual(single.commands[0].argv.slice(0, 4), ["sudo", "-n", "apt", "install"]);
+
+      const flatpak = await client.plan({
+        kind: "upgrade",
+        provider: "flatpak",
+        pkg_kind: "flatpak",
+        name: "org.mozilla.firefox",
+      });
+      assert.equal(flatpak.commands[0].display, "/usr/bin/flatpak update -y org.mozilla.firefox");
+
+      const remove = await client.plan({
+        kind: "uninstall",
+        provider: "apt",
+        pkg_kind: "systemPackage",
+        name: "vim",
+      });
+      assert.equal(remove.commands[0].display, "sudo -n apt remove -y -- vim");
+
+      const install = await client.plan({
+        kind: "install",
+        provider: "flatpak",
+        pkg_kind: "flatpak",
+        name: "org.videolan.VLC",
+      });
+      assert.equal(
+        install.commands[0].display,
+        "/usr/bin/flatpak install --user -y flathub org.videolan.VLC"
+      );
+
+      // "Update all" keeps one command per manager-wide upgrade.
+      const all = await client.plan({ kind: "upgrade_all", provider: null });
+      const displays = all.commands.map((entry) => entry.display);
+      assert.ok(displays.includes("sudo -n apt upgrade -y"), displays.join(", "));
+      assert.ok(displays.includes("/usr/bin/flatpak update -y"));
+      assert.ok(displays.includes("/usr/bin/npm install --global -- typescript@latest"));
+      assert.ok(displays.every((display) => !display.includes("|")));
+
+      const search = await client.search("flatpak", "vlc");
+      assert.ok(search.some((row) => row.name === "org.videolan.VLC"));
+    } finally {
+      client.close();
+    }
+  });
+
+  test("execute re-plans and applies an apt upgrade exactly once", async () => {
+    const client = demoClient(LINUX);
+    try {
+      const action = { kind: "upgrade", provider: "apt", pkg_kind: "systemPackage", name: "git" };
+      const plan = await client.plan(action);
+      const expected = plan.commands.map((entry) => entry.display);
+      const { result } = await collectEvents(client, action, expected, false);
+      assert.equal(result.succeeded, true);
+
+      const rescan = await scanOnce(client);
+      const upgrades = rescan.find((event) => event.event === "upgrades").items;
+      assert.ok(!upgrades.some((row) => row.name === "git"));
+      const packages = rescan.find(
+        (event) => event.event === "packages" && event.provider === "apt"
+      );
+      assert.equal(packages.items.find((item) => item.name === "git").version, "2.45.2");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("curlbrew.cjs --export --demo-linux emits apt and Flatpak reinstall commands", () => {
+    const result = runBin(["--export", "--demo-linux"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.demo, true);
+    assert.deepEqual(
+      report.managers.map((manager) => manager.id),
+      ["apt", "flatpak", "npm", "cargo"]
+    );
+    assert.ok(report.reinstallCommands.includes("sudo apt install -y -- curl"));
+    assert.ok(
+      report.reinstallCommands.includes("flatpak install --user -y flathub org.mozilla.firefox")
+    );
+    assert.ok(report.reinstallCommands.includes("npm install --global -- typescript"));
+    // Never a pipeline, never a curl|sh installer hiding in the manifest.
+    assert.ok(
+      report.reinstallCommands.every(
+        (command) => !command.includes("|") && !/curl\s+-\S/.test(command)
+      )
+    );
+    assert.ok(!report.reinstallCommands.some((command) => command.startsWith("brew ")));
+
+    const second = runBin(["--export", "--demo-linux"]);
+    assert.equal(second.status, 0, second.stderr);
+    const other = JSON.parse(second.stdout);
+    assert.deepEqual(other.packages, report.packages);
+    assert.deepEqual(other.reinstallCommands, report.reinstallCommands);
+  });
+
+  test("--json --demo-linux lists only the Linux managers", () => {
+    const result = runBin(["--json", "--demo-linux"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.demo, true);
+    assert.deepEqual(
+      report.managers.map((manager) => manager.id),
+      ["apt", "flatpak", "npm", "cargo"]
+    );
+    assert.equal(report.totals.managers, 4);
+    assert.ok(report.updates.some((row) => row.provider === "apt"));
+    assert.ok(report.updates.some((row) => row.provider === "flatpak"));
+    assert.deepEqual(Object.keys(report.packages), ["apt", "flatpak", "npm", "cargo"]);
+    assert.deepEqual(report.errors, []);
+  });
+
+  test("--plain --demo-linux prints the Linux summary", () => {
+    const result = runBin(["--plain", "--demo-linux"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Curlbrew \d+\.\d+\.\d+ · 4 managers · \d+ packages · \d+ updates/m);
+    assert.match(result.stdout, /^  apt /m);
+    assert.match(result.stdout, /^  Flatpak /m);
+    assert.match(result.stdout, /apt · sistema/);
+    // The managers table never lists Homebrew on a Linux box (the installers
+    // list may mention it as a not-installed curl tool).
+    assert.doesNotMatch(result.stdout, /^  Homebrew  Homebrew/m);
   });
 });
 
@@ -708,7 +1010,7 @@ describe("interactive selection", () => {
     } finally {
       Module._load = originalLoad;
     }
-    const backend = createDemoClient();
+    const backend = demoClient();
     const store = new Store({ backend, demo: true, dryRun: false });
     try {
       store.rescan();
@@ -742,6 +1044,67 @@ describe("interactive selection", () => {
       );
       assert.deepEqual(store.get().selectedIds, []);
       assert.ok(selectedIds.every((id) => !store.get().scan.upgrades[id]));
+    } finally {
+      store.stop();
+    }
+  });
+});
+
+describe("error suggestions, urls and long lists", () => {
+  const tui = loadStoreModule();
+
+  test("a sudo password error suggests caching the credential first", () => {
+    const message =
+      "sudo: a password is required\nsudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper";
+    assert.deepEqual(tui.extractSuggestedCommands(message), ["sudo -v"]);
+
+    const withCommand = tui.extractSuggestedCommands(
+      "sudo: a password is required. Prueba `sudo pacman -Syu --noconfirm`"
+    );
+    assert.equal(withCommand[0], "sudo -v");
+    assert.deepEqual(withCommand, ["sudo -v", "sudo pacman -Syu --noconfirm"]);
+
+    // Errors without a credential problem keep their own suggestions only.
+    assert.deepEqual(tui.extractSuggestedCommands("falló: ejecuta `brew doctor`"), ["brew doctor"]);
+    assert.deepEqual(tui.extractSuggestedCommands("falló: ejecuta `brew doctor`\n`npm whoami`"), [
+      "brew doctor",
+      "npm whoami",
+    ]);
+    assert.deepEqual(tui.extractSuggestedCommands("nada que sugerir"), []);
+    assert.equal(tui.needsSudoCredential("sudo: a password is required"), true);
+    assert.equal(tui.needsSudoCredential("Error: permission denied"), false);
+  });
+
+  test("openCommandForPlatform opens the browser on macOS and on Linux", () => {
+    assert.equal(tui.openCommandForPlatform("darwin"), "open");
+    assert.equal(tui.openCommandForPlatform("linux"), "xdg-open");
+    // Anything that is not macOS gets the freedesktop opener.
+    assert.equal(tui.openCommandForPlatform("freebsd"), "xdg-open");
+  });
+
+  test("the right pane caps at MAX_ROWS and reports what stays hidden", () => {
+    const backend = demoClient(LINUX);
+    const store = new tui.Store({ backend, demo: true, dryRun: false });
+    try {
+      const base = store.get();
+      const many = Array.from({ length: 200 }, (_, index) =>
+        pkg("apt", "systemPackage", `paquete-${index}`, "1.0.0")
+      );
+      const state = {
+        ...base,
+        selected: "apt",
+        scan: { ...base.scan, packages: { apt: many } },
+      };
+      const info = store.entriesInfo(state);
+      assert.equal(info.total, 200);
+      assert.equal(info.rows.length, tui.MAX_ROWS);
+      assert.equal(tui.MAX_ROWS, 150);
+      assert.equal(info.hidden, 50);
+      assert.equal(store.entries(state).length, tui.MAX_ROWS);
+
+      const small = store.entriesInfo({ ...state, scan: { ...base.scan, packages: { apt: many.slice(0, 3) } } });
+      assert.equal(small.hidden, 0);
+      assert.equal(small.total, 3);
     } finally {
       store.stop();
     }
@@ -784,8 +1147,14 @@ describe("plain and json output", () => {
     assert.ok(report.updates.some((row) => row.pinned));
     assert.ok(report.installers.some((entry) => entry.id === "magpie" && entry.installed));
     assert.deepEqual(report.errors, []);
-    for (const provider of PROVIDER_IDS) {
-      assert.ok(Array.isArray(report.packages[provider]));
+    // Only the managers this machine has: no apt/dnf/pacman/flatpak on a Mac.
+    assert.deepEqual(
+      report.managers.map((manager) => manager.id),
+      ["homebrew", "npm", "pnpm", "bun", "cargo"]
+    );
+    assert.deepEqual(Object.keys(report.packages), report.managers.map((manager) => manager.id));
+    for (const manager of report.managers) {
+      assert.ok(Array.isArray(report.packages[manager.id]));
     }
   });
 

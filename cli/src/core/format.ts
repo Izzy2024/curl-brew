@@ -31,6 +31,10 @@ export function kindLabel(kind: PackageKind): string {
       return "global";
     case "tool":
       return "tool";
+    case "systemPackage":
+      return "sistema";
+    case "flatpak":
+      return "flatpak";
   }
 }
 
