@@ -61,6 +61,14 @@ impl Request {
     }
 }
 
+/// One explicitly selected package in a batch upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedPackageDto {
+    pub provider: String,
+    pub pkg_kind: PackageKind,
+    pub name: String,
+}
+
 /// A semantic action the CLI can plan and execute.
 ///
 /// The payload never contains a command line: the engine resolves it through the provider or
@@ -87,6 +95,9 @@ pub enum Action {
     UpgradeAll {
         #[serde(default)]
         provider: Option<String>,
+    },
+    UpgradeSelected {
+        items: Vec<SelectedPackageDto>,
     },
     CurlInstall {
         installer_id: String,

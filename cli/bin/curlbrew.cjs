@@ -36,6 +36,7 @@ Usage: curlbrew [options]
   --demo         Interactive view on a made-up catalog. Reads and changes nothing.
   --plain        Print a text summary of managers, packages and updates, then exit.
   --json         Print the inventory and updates as JSON, then exit.
+  --export       Print a deterministic reinstall manifest as JSON, then exit.
   -v, --version  Show the version.
   -h, --help     Show this help.
 `;
@@ -51,7 +52,7 @@ function main() {
     return 0;
   }
 
-  const known = new Set(["--dry-run", "--demo", "--plain", "--json"]);
+  const known = new Set(["--dry-run", "--demo", "--plain", "--json", "--export"]);
   const unknown = args.find((arg) => !known.has(arg));
   if (unknown) {
     process.stderr.write(`curlbrew: unknown option ${unknown}\n\n${HELP}`);
@@ -60,7 +61,11 @@ function main() {
 
   const plain = path.join(appDir, "dist", "plain.js");
   const mainScript = path.join(appDir, "dist", "main.js");
-  const wantsPlain = args.includes("--plain") || args.includes("--json") || !process.stdout.isTTY;
+  const wantsPlain =
+    args.includes("--plain") ||
+    args.includes("--json") ||
+    args.includes("--export") ||
+    !process.stdout.isTTY;
 
   if (wantsPlain) {
     if (!fs.existsSync(plain)) return notBuilt();

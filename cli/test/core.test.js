@@ -57,6 +57,14 @@ function collectEvents(client, action, expected, dryRun) {
   return handle.done.then((result) => ({ result, events }));
 }
 
+async function waitFor(predicate, message, timeout = 10_000) {
+  const deadline = Date.now() + timeout;
+  while (!predicate()) {
+    if (Date.now() >= deadline) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 describe("format", () => {
   test("compareVersions compares numeric chunks, not text", () => {
     assert.ok(compareVersions("1.10.0", "1.9.2") > 0);
@@ -526,6 +534,194 @@ describe("demo backend", () => {
   });
 });
 
+describe("export", () => {
+  test("buildExportManifest sorts packages and emits only safe reinstall commands", () => {
+    const { buildExportManifest, formatExportJson } = require(dist("core", "export.js"));
+    const scan = emptyScanSnapshot();
+    scan.packages = {
+      npm: [
+        pkg("npm", "globalPackage", "zeta", "1.0.0"),
+        pkg("npm", "globalPackage", "@scope/ok", "1.0.0"),
+      ],
+      homebrew: [
+        pkg("homebrew", "cask", "ghostty", "1.0.0"),
+        pkg("homebrew", "formula", "jq", "1.0.0"),
+      ],
+      cargo: [pkg("cargo", "tool", "ripgrep", "1.0.0")],
+      pnpm: [pkg("pnpm", "globalPackage", "turbo", "1.0.0")],
+      bun: [pkg("bun", "globalPackage", "hono", "1.0.0")],
+    };
+    scan.installers = [
+      {
+        id: "z-tool",
+        name: "Z Tool",
+        summary: "installed",
+        command: "curl -fsSL https://example.test/z | sh",
+        docs_url: "https://example.test/z",
+        uninstall_command: null,
+        installed: true,
+        path: "/opt/z",
+        version: "2.0.0",
+      },
+      {
+        id: "a-tool",
+        name: "A Tool",
+        summary: "missing",
+        command: "curl -fsSL https://example.test/a | sh",
+        docs_url: "https://example.test/a",
+        uninstall_command: null,
+        installed: false,
+        path: null,
+        version: null,
+      },
+    ];
+    const options = {
+      version: "1.2.3",
+      demo: false,
+      exportedAt: "2026-01-02T03:04:05.000Z",
+    };
+
+    const manifest = buildExportManifest(scan, options);
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.version, "1.2.3");
+    assert.equal(manifest.exportedAt, options.exportedAt);
+    assert.equal(manifest.demo, false);
+    assert.deepEqual(
+      manifest.packages.map((entry) => entry.id),
+      [
+        "homebrew\tformula\tjq",
+        "homebrew\tcask\tghostty",
+        "npm\tglobalPackage\t@scope/ok",
+        "npm\tglobalPackage\tzeta",
+        "pnpm\tglobalPackage\tturbo",
+        "bun\tglobalPackage\thono",
+        ["cargo", "tool", "ripgrep"].join("\t"),
+      ]
+    );
+    assert.deepEqual(manifest.reinstallCommands, [
+      "brew install --formula -- jq",
+      "brew install --cask -- ghostty",
+      "npm install --global -- @scope/ok",
+      "npm install --global -- zeta",
+      "pnpm add --global -- turbo",
+      "bun add --global -- hono",
+      "cargo install --locked -- ripgrep",
+    ]);
+    assert.deepEqual(manifest.installers, [
+      {
+        id: "z-tool",
+        name: "Z Tool",
+        version: "2.0.0",
+        path: "/opt/z",
+        officialCommand: "curl -fsSL https://example.test/z | sh",
+      },
+    ]);
+    assert.ok(manifest.reinstallCommands.every((command) => !command.includes("curl") && !command.includes("|")));
+    assert.equal(formatExportJson(scan, options), JSON.stringify(manifest, null, 2) + "\n");
+    assert.deepEqual(buildExportManifest(scan, options), manifest);
+  });
+
+  test("buildExportManifest omits dangerous names and Origin summaries from reinstallCommands", () => {
+    const { buildExportManifest } = require(dist("core", "export.js"));
+    const scan = emptyScanSnapshot();
+    scan.packages = {
+      npm: [
+        pkg("npm", "globalPackage", "--force", "1.0.0"),
+        pkg("npm", "globalPackage", ".hidden", "1.0.0"),
+        pkg("npm", "globalPackage", "/absolute", "1.0.0"),
+        pkg("npm", "globalPackage", "bad name", "1.0.0"),
+        pkg("npm", "globalPackage", "bad;name", "1.0.0"),
+        pkg("npm", "globalPackage", "safe", "1.0.0"),
+        pkg("npm", "globalPackage", "origin", "1.0.0", "Origen: curl -fsSL https://example.test | sh"),
+        pkg("npm", "globalPackage", "@scope/ok", "1.0.0"),
+      ],
+    };
+
+    const manifest = buildExportManifest(scan, { version: "1.2.3", demo: true, exportedAt: "2026-01-02T03:04:05.000Z" });
+    assert.deepEqual(manifest.reinstallCommands, [
+      "npm install --global -- @scope/ok",
+      "npm install --global -- safe",
+    ]);
+    assert.ok(manifest.reinstallCommands.every((command) => !/curl|\||--force|hidden|absolute|bad|origin/.test(command)));
+  });
+
+  test("curlbrew.cjs --export --demo prints a deterministic valid manifest", () => {
+    const first = runBin(["--export", "--demo"]);
+    assert.equal(first.status, 0, first.stderr);
+    const report = JSON.parse(first.stdout);
+    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.demo, true);
+    assert.equal(report.managers.length, 4);
+    assert.ok(report.packages.length > 40);
+    assert.ok(report.installers.length >= 5);
+    assert.ok(report.installers.every((entry) => typeof entry.officialCommand === "string"));
+    assert.ok(report.reinstallCommands.length > 0);
+    assert.ok(report.reinstallCommands.every((command) => !command.includes("curl") && !command.includes("|")));
+
+    const second = runBin(["--export", "--demo"]);
+    assert.equal(second.status, 0, second.stderr);
+    const other = JSON.parse(second.stdout);
+    assert.deepEqual(other.packages, report.packages);
+    assert.deepEqual(other.reinstallCommands, report.reinstallCommands);
+  });
+});
+
+describe("interactive selection", () => {
+  test("Store plans and executes two selected packages then clears their selection", async () => {
+    // Pixel's root import loads Electron, which is not installed in the test environment.
+    // Only the clipboard boundary is replaced; the Store and demo backend remain real.
+    const Module = require("node:module");
+    const originalLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+      if (request === "@zenbu-labs/pixel") return { setClipboard: () => undefined };
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    let Store;
+    try {
+      ({ Store } = require(dist("ui", "store.js")));
+    } finally {
+      Module._load = originalLoad;
+    }
+    const backend = createDemoClient();
+    const store = new Store({ backend, demo: true, dryRun: false });
+    try {
+      store.rescan();
+      await waitFor(() => store.get().scan.phase === "done", "demo scan did not finish");
+      store.setPane("list");
+      store.setRow(0);
+      store.toggleSelect();
+      store.setRow(1);
+      store.toggleSelect();
+      assert.equal(store.get().selectedIds.length, 2);
+      const selectedIds = [...store.get().selectedIds];
+
+      store.upgrade();
+      await waitFor(() => store.get().confirm !== null, "selection plan was not armed");
+      const confirm = store.get().confirm;
+      assert.equal(confirm.key, "U:selected");
+      assert.equal(confirm.action.kind, "upgrade_selected");
+      assert.equal(confirm.action.items.length, 2);
+      assert.equal(confirm.plan.commands.length, 2);
+      assert.equal(new Set(confirm.plan.commands.map((entry) => entry.display)).size, 2);
+      assert.deepEqual(
+        new Set(confirm.action.items.map((item) => `${item.provider}\t${item.pkg_kind}\t${item.name}`)),
+        new Set(selectedIds)
+      );
+
+      const completed = store.get().completedCount;
+      store.confirmArmed();
+      await waitFor(
+        () => store.get().running === null && store.get().completedCount >= completed + 2,
+        "selected upgrades did not finish"
+      );
+      assert.deepEqual(store.get().selectedIds, []);
+      assert.ok(selectedIds.every((id) => !store.get().scan.upgrades[id]));
+    } finally {
+      store.stop();
+    }
+  });
+});
+
 describe("launcher", () => {
   test("--help and --version exit cleanly", () => {
     const help = runBin(["--help"]);
@@ -533,6 +729,7 @@ describe("launcher", () => {
     assert.match(help.stdout, /Usage: curlbrew \[options\]/);
     assert.match(help.stdout, /--demo/);
     assert.match(help.stdout, /--plain/);
+    assert.match(help.stdout, /--export/);
 
     const version = runBin(["--version"]);
     assert.equal(version.status, 0);

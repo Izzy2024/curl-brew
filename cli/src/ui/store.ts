@@ -105,6 +105,7 @@ export interface StoreState {
     /** 0..1 progress while scanning providers, installers & upgrades. */
     scanStep: number;
     selected: SectionId;
+    selectedIds: string[];
     hover: SectionId | null;
     pane: "sidebar" | "list";
     row: number;
@@ -144,6 +145,7 @@ interface ExecuteHandle {
 }
 
 const SORTS: SortMode[] = ["updatesFirst", "name", "version"];
+const KIND_ORDER = ["formula", "cask", "globalPackage", "tool"];
 const GREEN_RGB: [number, number, number] = [74, 222, 128];
 
 function isProvider(id: SectionId): id is ProviderId {
@@ -190,6 +192,8 @@ function actionSection(action: ActionSpec): SectionId | null {
     switch (action.kind) {
         case "upgrade_all":
             return action.provider ?? "overview";
+        case "upgrade_selected":
+            return "overview";
         case "curl_install":
         case "curl_uninstall":
             return "installers";
@@ -211,6 +215,7 @@ export class Store {
         scan: emptyScanSnapshot(),
         scanStep: 0,
         selected: "homebrew",
+        selectedIds: [],
         hover: null,
         pane: "sidebar",
         row: 0,
@@ -303,8 +308,10 @@ export class Store {
             note: null,
             installModal: null,
         });
-        const handle = this.backend.scan((event) => {
-            if (this.scanHandle === handle) this.onScanEvent(event);
+        let handle: ScanHandle | null = null;
+        handle = this.backend.scan((event) => {
+            // Demo can emit its first frame before scan() returns its handle.
+            if (handle === null || this.scanHandle === handle) this.onScanEvent(event);
         });
         this.scanHandle = handle;
         void handle.done.then(() => {
@@ -357,7 +364,15 @@ export class Store {
                 const updates = Object.keys(scan.upgrades).length;
                 const selected = this.firstScan ? (updates > 0 ? "overview" : "homebrew") : this.state.selected;
                 this.firstScan = false;
-                this.set({ scan: { ...scan, phase: "done", current: null }, scanStep: 1, selected, row: 0 });
+                this.set({
+                    scan: { ...scan, phase: "done", current: null },
+                    scanStep: 1,
+                    selected,
+                    row: 0,
+                    selectedIds: this.state.selectedIds.filter((id) =>
+                        Object.prototype.hasOwnProperty.call(scan.upgrades, id),
+                    ),
+                });
                 break;
             }
             case "error":
@@ -445,6 +460,36 @@ export class Store {
     setRow(row: number) {
         if (row !== this.state.row) this.clearConfirm();
         this.set({ row, pane: "list" });
+    }
+
+    toggleSelect() {
+        if (this.state.running || this.state.scan.phase !== "done" || this.state.pane !== "list") return;
+        const item = this.entries()[this.state.row];
+        if (!item || item.kind === "installer") return;
+        const pkg = item.kind === "package" ? item.pkg : pkgFromUpgrade(item.upgrade);
+        const upgrade = findUpgradeFor(pkg, this.state.scan.upgrades);
+        if (!upgrade) {
+            this.set({ note: "Solo se pueden marcar paquetes con actualización pendiente." });
+            return;
+        }
+        const exists = this.state.selectedIds.includes(upgrade.id);
+        const selectedIds = exists
+            ? this.state.selectedIds.filter((id) => id !== upgrade.id)
+            : [...this.state.selectedIds, upgrade.id];
+        this.clearConfirm();
+        this.set({
+            selectedIds,
+            note:
+                selectedIds.length === 0
+                    ? "Selección limpiada."
+                    : `${selectedIds.length} ${selectedIds.length === 1 ? "paquete seleccionado" : "paquetes seleccionados"}`,
+        });
+    }
+
+    clearSelection() {
+        if (this.state.selectedIds.length === 0) return;
+        this.clearConfirm();
+        this.set({ selectedIds: [], note: "Selección limpiada." });
     }
 
     /** `←`/`h`/`Esc`: unwinds confirm, error banner, filter, then back to sidebar. */
@@ -625,6 +670,35 @@ export class Store {
 
     upgrade(row = this.state.row) {
         if (this.state.running || this.state.scan.phase !== "done") return;
+        if (this.state.selectedIds.length > 0) {
+            const selected = Object.values(this.state.scan.upgrades)
+                .filter((upgrade) => this.state.selectedIds.includes(upgrade.id))
+                .sort(
+                    (left, right) =>
+                        PROVIDER_IDS.indexOf(left.provider) - PROVIDER_IDS.indexOf(right.provider) ||
+                        KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind) ||
+                        left.name.toLowerCase().localeCompare(right.name.toLowerCase()) ||
+                        left.name.localeCompare(right.name),
+                );
+            if (selected.length === 0) {
+                this.clearSelection();
+                this.set({ note: "La selección ya no tiene actualizaciones pendientes." });
+                return;
+            }
+            const items = selected.map((upgrade) => ({
+                provider: upgrade.provider,
+                pkg_kind: upgrade.kind,
+                name: upgrade.name,
+            }));
+            const key = "U:selected";
+            const armed = this.armed(key);
+            if (armed) {
+                void this.run(armed.action, armed.plan, `Actualizando ${items.length} seleccionados`);
+                return;
+            }
+            void this.planAction({ kind: "upgrade_selected", items }, key);
+            return;
+        }
         const item = this.entries()[row];
         if (!item) return;
         if (item.kind === "installer") return this.installInstaller(item.installer);
@@ -827,7 +901,12 @@ export class Store {
                 this.set({ note: "Simulación (--dry-run): no se ejecutó nada." });
             } else if (this.options.demo) {
                 this.applyDemoEffect(action);
-                this.set({ note: `${title} completado (demo).` });
+                this.set({
+                    note: `${title} completado (demo).`,
+                    selectedIds: this.state.selectedIds.filter((id) =>
+                        Object.prototype.hasOwnProperty.call(this.state.scan.upgrades, id),
+                    ),
+                });
             } else {
                 this.set({ note: `${title} completado.` });
                 this.rescan();
@@ -925,6 +1004,21 @@ export class Store {
 
     private applyDemoEffect(action: ActionSpec) {
         const scan = this.state.scan;
+        if (action.kind === "upgrade_selected") {
+            const upgrades = { ...scan.upgrades };
+            const packages = { ...scan.packages };
+            for (const item of action.items) {
+                const id = `${item.provider}\t${item.pkg_kind}\t${item.name}`;
+                const availableVersion = upgrades[id]?.available_version;
+                delete upgrades[id];
+                const provider = item.provider as ProviderId;
+                packages[provider] = (packages[provider] ?? []).map((pkg) =>
+                    pkg.id === id ? { ...pkg, version: availableVersion ?? pkg.version } : pkg,
+                );
+            }
+            this.set({ scan: { ...scan, packages, upgrades } });
+            return;
+        }
         if (action.kind === "upgrade_all") {
             const providers = action.provider ? [action.provider] : PROVIDER_IDS;
             const upgrades = { ...scan.upgrades };
