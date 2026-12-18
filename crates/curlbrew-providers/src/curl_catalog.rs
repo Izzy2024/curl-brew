@@ -161,6 +161,38 @@ impl CurlCatalog {
                 ),
                 ..CurlInstaller::default()
             },
+            CurlInstaller {
+                id: "starship".to_owned(),
+                name: "Starship".to_owned(),
+                summary: "Prompt rápido y personalizable para cualquier shell.".to_owned(),
+                command: "curl -sS https://starship.rs/install.sh | sh".to_owned(),
+                docs_url: "https://starship.rs/guide/".to_owned(),
+                binary: Some("starship".to_owned()),
+                ..CurlInstaller::default()
+            },
+            CurlInstaller {
+                id: "mise".to_owned(),
+                name: "mise".to_owned(),
+                summary: "Gestor políglota de versiones de herramientas, entornos y tareas.".to_owned(),
+                command: "curl https://mise.run | sh".to_owned(),
+                docs_url: "https://mise.jdx.dev/getting-started.html".to_owned(),
+                binary: Some("mise".to_owned()),
+                probe_paths: vec!["~/.local/bin/mise".to_owned()],
+                ..CurlInstaller::default()
+            },
+            CurlInstaller {
+                id: "zed".to_owned(),
+                name: "Zed".to_owned(),
+                summary: "Editor de código nativo de alto rendimiento acelerado por GPU.".to_owned(),
+                command: "curl -f https://zed.dev/install.sh | sh".to_owned(),
+                docs_url: "https://zed.dev/docs/installation".to_owned(),
+                binary: Some("zed".to_owned()),
+                probe_paths: vec![
+                    "/Applications/Zed.app/Contents/MacOS/zed".to_owned(),
+                    "~/Applications/Zed.app/Contents/MacOS/zed".to_owned(),
+                ],
+                ..CurlInstaller::default()
+            },
         ]
     }
 

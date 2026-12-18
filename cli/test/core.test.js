@@ -214,11 +214,12 @@ describe("categories", () => {
   test("sections are ordered and complete", () => {
     assert.deepEqual(
       SECTIONS.map((section) => section.id),
-      ["overview", "homebrew", "npm", "pnpm", "bun", "installers"]
+      ["overview", "homebrew", "npm", "pnpm", "bun", "cargo", "installers"]
     );
     assert.deepEqual(SECTION.overview.color, [251, 191, 36]);
+    assert.deepEqual(SECTION.cargo.color, [245, 158, 11]);
     assert.deepEqual(SECTION.installers.color, [34, 211, 238]);
-    assert.deepEqual(PROVIDER_IDS, ["homebrew", "npm", "pnpm", "bun"]);
+    assert.deepEqual(PROVIDER_IDS, ["homebrew", "npm", "pnpm", "bun", "cargo"]);
     for (const section of SECTIONS) {
       assert.ok(section.name.length > 0);
       assert.ok(section.blurb.length > 0);
@@ -271,7 +272,7 @@ describe("demo backend", () => {
       }
 
       const packages = events.filter((event) => event.event === "packages");
-      assert.equal(packages.length, 4);
+      assert.equal(packages.length, 5);
       for (const frame of packages) {
         assert.ok(frame.items.length > 0);
         for (const item of frame.items) {
@@ -368,6 +369,31 @@ describe("demo backend", () => {
         name: "wrangler",
       });
       assert.match(bun.commands[0].display, /bun update --global -- wrangler$/);
+
+      const cargo = await client.plan({
+        kind: "upgrade",
+        provider: "cargo",
+        pkg_kind: "tool",
+        name: "ripgrep",
+      });
+      assert.match(cargo.commands[0].display, /~\/\.cargo\/bin\/cargo install --locked -- ripgrep$/);
+      assert.match(cargo.warning ?? "", /No hay una versión más nueva/);
+
+      const cargoInstall = await client.plan({
+        kind: "install",
+        provider: "cargo",
+        pkg_kind: "tool",
+        name: "fd-find",
+      });
+      assert.equal(cargoInstall.commands[0].display, "~/.cargo/bin/cargo install --locked -- fd-find");
+
+      const cargoUninstall = await client.plan({
+        kind: "uninstall",
+        provider: "cargo",
+        pkg_kind: "tool",
+        name: "bat",
+      });
+      assert.equal(cargoUninstall.commands[0].display, "~/.cargo/bin/cargo uninstall -- bat");
 
       const all = await client.plan({ kind: "upgrade_all", provider: null });
       assert.ok(all.commands.length >= 3);
@@ -651,7 +677,7 @@ describe("export", () => {
     const report = JSON.parse(first.stdout);
     assert.equal(report.schemaVersion, 1);
     assert.equal(report.demo, true);
-    assert.equal(report.managers.length, 4);
+    assert.equal(report.managers.length, 5);
     assert.ok(report.packages.length > 40);
     assert.ok(report.installers.length >= 5);
     assert.ok(report.installers.every((entry) => typeof entry.officialCommand === "string"));
@@ -749,8 +775,8 @@ describe("plain and json output", () => {
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.demo, true);
-    assert.equal(report.managers.length, 4);
-    assert.equal(report.totals.managers, 4);
+    assert.equal(report.managers.length, 5);
+    assert.equal(report.totals.managers, 5);
     assert.ok(report.totals.packages > 40);
     assert.ok(report.totals.updates >= 6);
     assert.ok(report.totals.curl_tools >= 5);
@@ -766,7 +792,7 @@ describe("plain and json output", () => {
   test("--demo --plain prints a readable summary", () => {
     const result = runBin(["--demo", "--plain"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^Curlbrew \d+\.\d+\.\d+ · 4 managers · \d+ packages · \d+ updates/m);
+    assert.match(result.stdout, /^Curlbrew \d+\.\d+\.\d+ · 5 managers · \d+ packages · \d+ updates/m);
     assert.match(result.stdout, /demo data: nothing on this machine was read or changed/);
     assert.match(result.stdout, /Managers/);
     assert.match(result.stdout, /Homebrew/);

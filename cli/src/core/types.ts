@@ -12,10 +12,10 @@
  */
 
 /** Sidebar sections, in display order. */
-export type SectionId = "overview" | "homebrew" | "npm" | "pnpm" | "bun" | "installers";
+export type SectionId = "overview" | "homebrew" | "npm" | "pnpm" | "bun" | "cargo" | "installers";
 
 /** Package managers the engine can inventory. */
-export type ProviderId = "homebrew" | "npm" | "pnpm" | "bun";
+export type ProviderId = "homebrew" | "npm" | "pnpm" | "bun" | "cargo";
 
 /** Package kinds, matching `curlbrew-core`'s serde `rename_all = "camelCase"`. */
 export type PackageKind = "formula" | "cask" | "globalPackage" | "tool";

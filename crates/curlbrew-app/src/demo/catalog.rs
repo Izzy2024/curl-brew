@@ -1,6 +1,6 @@
 //! Catálogo de paquetes e instaladores de demostración.
 //!
-//! Datos realistas de Homebrew, npm, pnpm y bun, y el catálogo de instaladores por `curl` con
+//! Datos realistas de Homebrew, npm, pnpm, bun y cargo, y el catálogo de instaladores por `curl` con
 //! Magpie ya instalado. Son constantes de la demo: no representan esta máquina.
 
 use curlbrew_core::{PackageKind, ProviderId};
@@ -188,6 +188,26 @@ pub(super) fn bun() -> DemoProvider {
                 .location("~/.bun/install/global"),
             entry("esbuild", "0.25.6", GlobalPackage, "Empaquetador ultrarrápido")
                 .installable(),
+        ],
+    }
+}
+
+pub(super) fn cargo() -> DemoProvider {
+    use PackageKind::Tool;
+    DemoProvider {
+        id: ProviderId::cargo(),
+        name: "cargo",
+        version: "1.85.0",
+        binary: "cargo",
+        style: Style::Cargo,
+        installed: true,
+        entries: vec![
+            entry("bat", "0.24.0", Tool, "Clone de cat con resaltado de sintaxis")
+                .homepage("https://github.com/sharkdp/bat")
+                .location("~/.cargo/bin/bat"),
+            entry("ripgrep", "14.1.1", Tool, "Buscador recursivo ultrarrápido")
+                .homepage("https://github.com/BurntSushi/ripgrep")
+                .location("~/.cargo/bin/rg"),
         ],
     }
 }

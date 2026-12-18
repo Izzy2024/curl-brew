@@ -28,6 +28,7 @@ const SECTION_LABEL: Record<SectionId, string> = {
     npm: "npm",
     pnpm: "pnpm",
     bun: "bun",
+    cargo: "cargo",
     installers: "Instaladores",
 };
 
@@ -37,6 +38,7 @@ const SECTION_BLURB: Record<SectionId, string> = {
     npm: "Paquetes globales de Node.js con npm.",
     pnpm: "Paquetes globales con almacén compartido pnpm.",
     bun: "Paquetes globales en ~/.bun/install/global.",
+    cargo: "Herramientas Rust instaladas con cargo install.",
     installers: "Instaladores oficiales por curl con lista blanca verificada.",
 };
 

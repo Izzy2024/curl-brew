@@ -515,6 +515,60 @@ fn every_installer_command_is_a_single_curl_line() {
 }
 
 #[test]
+fn curl_catalog_includes_starship_mise_and_zed() {
+    let entries = CurlCatalog::entries();
+    let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(
+        &ids[ids.len() - 3..],
+        ["starship", "mise", "zed"],
+        "los tres instaladores nuevos van al final sin alterar el orden existente"
+    );
+
+    let starship = entries
+        .iter()
+        .find(|entry| entry.id == "starship")
+        .expect("starship en el catálogo");
+    assert_eq!(starship.command, "curl -sS https://starship.rs/install.sh | sh");
+    assert_eq!(starship.name, "Starship");
+    assert_eq!(starship.docs_url, "https://starship.rs/guide/");
+    assert_eq!(starship.binary.as_deref(), Some("starship"));
+    assert!(CurlCatalog::plan(starship).is_some());
+
+    let mise = entries
+        .iter()
+        .find(|entry| entry.id == "mise")
+        .expect("mise en el catálogo");
+    assert_eq!(mise.command, "curl https://mise.run | sh");
+    assert_eq!(mise.name, "mise");
+    assert_eq!(mise.docs_url, "https://mise.jdx.dev/getting-started.html");
+    assert_eq!(mise.binary.as_deref(), Some("mise"));
+    assert_eq!(mise.probe_paths, ["~/.local/bin/mise"]);
+    assert!(CurlCatalog::plan(mise).is_some());
+
+    let zed = entries
+        .iter()
+        .find(|entry| entry.id == "zed")
+        .expect("zed en el catálogo");
+    assert_eq!(zed.command, "curl -f https://zed.dev/install.sh | sh");
+    assert_eq!(zed.name, "Zed");
+    assert_eq!(zed.docs_url, "https://zed.dev/docs/installation");
+    assert_eq!(zed.binary.as_deref(), Some("zed"));
+    assert_eq!(
+        zed.probe_paths,
+        [
+            "/Applications/Zed.app/Contents/MacOS/zed",
+            "~/Applications/Zed.app/Contents/MacOS/zed"
+        ]
+    );
+    assert!(CurlCatalog::plan(zed).is_some());
+
+    let commands = CurlCatalog::commands();
+    for command in [&starship.command, &mise.command, &zed.command] {
+        assert!(commands.contains(command));
+    }
+}
+
+#[test]
 fn magpie_stays_on_its_official_install_and_uninstall_lines() {
     let magpie = CurlCatalog::entries()
         .into_iter()
@@ -1126,6 +1180,7 @@ fn cargo_upgrades_use_sparse_index_and_tolerate_failures() {
         ],
         Script::ok(
             "{\"vers\":\"15.0.0\",\"yanked\":true}\n\
+             {\"vers\":\"15.0.0-alpha.1\",\"yanked\":false}\n\
              {\"vers\":\"14.1.1\",\"yanked\":false}\n\
              {\"vers\":\"14.2.0\",\"yanked\":false}\n",
         ),
@@ -1161,6 +1216,12 @@ fn cargo_upgrades_use_sparse_index_and_tolerate_failures() {
     assert!(
         upgrades
             .iter()
+            .all(|upgrade| upgrade.available_version != "15.0.0-alpha.1"),
+        "una instalación estable no debe subir a una pre-release"
+    );
+    assert!(
+        upgrades
+            .iter()
             .all(|upgrade| upgrade.kind == PackageKind::Tool
                 && upgrade.provider == ProviderId::cargo()
                 && !upgrade.pinned)
@@ -1168,6 +1229,56 @@ fn cargo_upgrades_use_sparse_index_and_tolerate_failures() {
     assert!(
         !runner.ran().iter().any(|argv| argv.join(" ").contains("local-tool")),
         "el crate local no debe consultar el índice"
+    );
+}
+
+#[test]
+fn cargo_upgrades_allow_prereleases_only_when_installed_is_a_prerelease() {
+    let runner = SharedRunner::new();
+    runner.set(
+        &["cargo", "install", "--list"],
+        Script::ok(
+            "beta-tool v2.0.0-rc.1:\n    beta-tool\n\
+             stable-tool v1.0.0:\n    stable-tool\n",
+        ),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/be/ta/beta-tool",
+        ],
+        Script::ok(
+            "{\"vers\":\"2.1.0-rc.2\",\"yanked\":false}\n",
+        ),
+    );
+    runner.set(
+        &[
+            "/usr/bin/curl",
+            "-fsSL",
+            "--max-time",
+            "15",
+            "https://index.crates.io/st/ab/stable-tool",
+        ],
+        Script::ok(
+            "{\"vers\":\"1.2.0-alpha.1\",\"yanked\":false}\n\
+             {\"vers\":\"1.1.0\",\"yanked\":false}\n",
+        ),
+    );
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("cargo", "/opt/homebrew/bin/cargo"), ("curl", "/usr/bin/curl")]),
+        runner,
+        "/tmp/cargo-home",
+    );
+    let upgrades = provider.upgrades().expect("actualizaciones con pre-release");
+    assert_eq!(
+        upgrades
+            .iter()
+            .map(|upgrade| (upgrade.name.as_str(), upgrade.available_version.as_str()))
+            .collect::<Vec<_>>(),
+        [("beta-tool", "2.1.0-rc.2"), ("stable-tool", "1.1.0")]
     );
 }
 
@@ -1321,6 +1432,24 @@ fn cargo_details_reads_registry_metadata() {
         PackageKind::Tool,
     );
     assert!(provider.details(&invalid).is_err());
+
+    let runner = SharedRunner::new();
+    let provider = CargoProvider::with_cargo_home(
+        locator(&[("curl", "/usr/bin/curl")]),
+        runner.clone(),
+        "/tmp/cargo-home",
+    );
+    let non_crate = InstalledPackage::new(
+        "owner/tool",
+        "1.0.0",
+        ProviderId::cargo(),
+        PackageKind::Tool,
+    );
+    assert!(provider.details(&non_crate).is_err());
+    assert!(
+        runner.ran().is_empty(),
+        "un nombre fuera del alfabeto de crate no debe construir URL ni invocar curl"
+    );
 }
 
 #[test]

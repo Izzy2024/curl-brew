@@ -29,6 +29,7 @@ const BREW = "/opt/homebrew/bin/brew";
 const NPM = "/opt/homebrew/bin/npm";
 const PNPM = "~/.local/share/pnpm/pnpm";
 const BUN = "~/.bun/bin/bun";
+const CARGO = "~/.cargo/bin/cargo";
 const ZSH = "/bin/zsh";
 
 const DEMO_VERSION = "1.0.3";
@@ -220,6 +221,13 @@ function bunPackages(): InstalledPackage[] {
   ];
 }
 
+function cargoPackages(): InstalledPackage[] {
+  return [
+    installed("cargo", "tool", "ripgrep", "14.1.1", "Line-oriented search tool", "~/.cargo/bin/rg"),
+    installed("cargo", "tool", "bat", "0.24.0", "Clone of cat with syntax highlighting", "~/.cargo/bin/bat"),
+  ];
+}
+
 function snapshots(packages: Record<ProviderId, InstalledPackage[]>): Record<ProviderId, ProviderSnapshot> {
   const snapshot = (
     id: ProviderId,
@@ -242,6 +250,7 @@ function snapshots(packages: Record<ProviderId, InstalledPackage[]>): Record<Pro
     npm: snapshot("npm", "npm", "10.9.0", NPM),
     pnpm: snapshot("pnpm", "pnpm", "9.14.2", PNPM),
     bun: snapshot("bun", "bun", "1.1.38", BUN),
+    cargo: snapshot("cargo", "cargo", "1.85.0", CARGO),
   };
 }
 
@@ -394,6 +403,12 @@ function demoRemote(): Record<ProviderId, RemotePackage[]> {
       bun("elysia", "1.1.26", "Fast, and friendly Bun web framework"),
       bun("@biomejs/biome", "1.9.4", "Formatter and linter for JavaScript, TypeScript and JSON"),
     ],
+    cargo: [
+      remote("cargo", "tool", "ripgrep", "14.1.2", "Line-oriented search tool"),
+      remote("cargo", "tool", "bat", "0.24.0", "Clone of cat with syntax highlighting"),
+      remote("cargo", "tool", "fd-find", "10.2.0", "Simple, fast alternative to find"),
+      remote("cargo", "tool", "cargo-audit", "0.21.0", "Audit Cargo.lock for security vulnerabilities"),
+    ],
   };
 }
 
@@ -421,6 +436,7 @@ function createState(): DemoState {
     npm: npmPackages(),
     pnpm: pnpmPackages(),
     bun: bunPackages(),
+    cargo: cargoPackages(),
   };
   const upgrades: PackageUpgrade[] = [
     upgrade("homebrew", "formula", "jq", "1.7.1", "1.8.0"),
@@ -471,6 +487,7 @@ function asProviderId(provider: string): ProviderId {
     case "npm":
     case "pnpm":
     case "bun":
+    case "cargo":
       return provider;
     default:
       throw new Error(`gestor desconocido: ${provider}`);
@@ -487,6 +504,8 @@ function providerBinary(provider: ProviderId): string {
       return PNPM;
     case "bun":
       return BUN;
+    case "cargo":
+      return CARGO;
   }
 }
 
@@ -527,11 +546,18 @@ function upgradeCommand(provider: ProviderId, pkg: InstalledPackage): PlannedCom
       return command([binary, "update", "--global", "--", pkg.name], `Actualizar ${pkg.name} con pnpm`);
     case "bun":
       return command([binary, "update", "--global", "--", pkg.name], `Actualizar ${pkg.name} con bun`);
+    case "cargo":
+      return command(
+        [binary, "install", "--locked", "--", pkg.name],
+        `Actualizar ${pkg.name} con cargo`
+      );
   }
 }
 
 function upgradeAllCommands(state: DemoState, provider: ProviderId | null): PlannedCommandDto[] {
-  const providers: ProviderId[] = provider ? [provider] : ["homebrew", "npm", "pnpm", "bun"];
+  const providers: ProviderId[] = provider
+    ? [provider]
+    : ["homebrew", "npm", "pnpm", "bun", "cargo"];
   const commands: PlannedCommandDto[] = [];
   for (const id of providers) {
     // One command per package, sorted by name: a single failure does not abort
@@ -599,6 +625,9 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
         case "bun":
           planned = command([BUN, "remove", "--global", "--", pkg.name], `Desinstalar ${pkg.name} con bun`);
           break;
+        case "cargo":
+          planned = command([CARGO, "uninstall", "--", pkg.name], `Desinstalar ${pkg.name} con cargo`);
+          break;
       }
       return { title: `Desinstalar ${pkg.name}`, warning: null, commands: [planned] };
     }
@@ -626,6 +655,12 @@ function planFor(state: DemoState, action: ActionSpec): PlanResult {
           break;
         case "bun":
           planned = command([binary, "add", "--global", "--", action.name], `Instalar ${action.name} con bun`);
+          break;
+        case "cargo":
+          planned = command(
+            [binary, "install", "--locked", "--", action.name],
+            `Instalar ${action.name} con cargo`
+          );
           break;
       }
       return { title: `Instalar ${action.name}`, warning: null, commands: [planned] };
@@ -792,7 +827,9 @@ function applyAction(state: DemoState, action: ActionSpec): void {
       const location =
         action.provider === "homebrew"
           ? `/opt/homebrew/Cellar/${action.name}/latest`
-          : `/opt/homebrew/lib/node_modules/${action.name}`;
+          : action.provider === "cargo"
+            ? `~/.cargo/bin/${action.name}`
+            : `/opt/homebrew/lib/node_modules/${action.name}`;
       state.packages[action.provider] = [
         ...state.packages[action.provider],
         installed(
@@ -809,7 +846,7 @@ function applyAction(state: DemoState, action: ActionSpec): void {
     case "upgrade_all": {
       const providers: ProviderId[] = action.provider
         ? [action.provider]
-        : ["homebrew", "npm", "pnpm", "bun"];
+        : ["homebrew", "npm", "pnpm", "bun", "cargo"];
       for (const provider of providers) {
         for (const pending of state.upgrades.filter((row) => row.provider === provider && !row.pinned)) {
           const pkg = findPackage(state, pending.provider, pending.kind, pending.name);
@@ -859,6 +896,7 @@ function cloneState(state: DemoState): DemoState {
       npm: state.packages.npm.map((pkg) => ({ ...pkg })),
       pnpm: state.packages.pnpm.map((pkg) => ({ ...pkg })),
       bun: state.packages.bun.map((pkg) => ({ ...pkg })),
+      cargo: state.packages.cargo.map((pkg) => ({ ...pkg })),
     },
     upgrades: state.upgrades.map((row) => ({ ...row })),
     installers: state.installers.map((row) => ({ ...row })),
@@ -883,7 +921,7 @@ class DemoClient implements BackendClient {
       if (!this.closed) onEvent(event);
     };
     const done = (async () => {
-      const providers: ProviderId[] = ["homebrew", "npm", "pnpm", "bun"];
+      const providers: ProviderId[] = ["homebrew", "npm", "pnpm", "bun", "cargo"];
       for (const provider of providers) {
         if (runner.cancelled) break;
         emit({ event: "scan_progress", stage: "providers", current: provider });
@@ -932,7 +970,9 @@ class DemoClient implements BackendClient {
         ? pkg.kind === "cask"
           ? `https://formulae.brew.sh/cask/${pkg.name}`
           : `https://formulae.brew.sh/formula/${pkg.name}`
-        : `https://www.npmjs.com/package/${pkg.name}`);
+        : pkg.provider === "cargo"
+          ? `https://crates.io/crates/${pkg.name}`
+          : `https://www.npmjs.com/package/${pkg.name}`);
     return {
       summary: pkg.summary,
       homepage,

@@ -119,6 +119,11 @@ icon!(
     r#"<path d="M8.8 1.9 3.6 9.1h3.2l-.9 5 5.4-7.3H8l.8-4.9Z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>"#
 );
 icon!(
+    CARGO,
+    "curlbrew-cargo",
+    r#"<path d="M8 2.2 13.2 5v6L8 13.8 2.8 11V5Z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/><path d="M2.8 5 8 7.8 13.2 5M8 7.8v6" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/><circle cx="8" cy="7.8" r="1" fill="currentColor"/>"#
+);
+icon!(
     INSTALLERS,
     "curlbrew-installers",
     r#"<path d="M8 2.6v7.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M4.9 6.7 8 9.9l3.1-3.2" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 12.2h10.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
@@ -212,6 +217,7 @@ pub fn provider_icon(id: &str) -> &'static Icon {
         "npm" => &NPM,
         "pnpm" => &PNPM,
         "bun" => &BUN,
+        "cargo" => &CARGO,
         _ => &APP,
     }
 }

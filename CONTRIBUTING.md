@@ -33,24 +33,26 @@ cd cli && npm run typecheck && npm run build && npm test
 
 Open a PR only when all of them pass on your machine.
 
-## Add a new package manager
+## Supported managers and adding a new one
+
+Curlbrew currently ships five package managers: **Homebrew, npm, pnpm, bun, cargo**. Each is a `PackageProvider`; `cargo` inventories `cargo install --list` as `PackageKind::Tool`, uses the official `https://index.crates.io` sparse index, and keeps local/git installs (`Origen: …`) out of crates.io lookups and name-based upgrades.
 
 Implement the `PackageProvider` trait from `curlbrew-core` for your manager:
 
 1. **Availability first.** Locate the CLI with `BinaryLocator` (never `which`, never a shell). Missing managers show as unavailable, not as errors.
 2. **Inventory and search.** Parse the manager's machine-readable output if it has any (like Homebrew's JSON v2). No scraping of human text when a `--json` flag exists.
 3. **Plan, don't run.** `plan_install`, `plan_uninstall`, `plan_upgrade` return a `PlannedCommand` — an `argv` vector. Validate every package name with `PackageName::is_valid`; a name is an argument, never a string.
-4. **Register it** in `ProviderCatalog` (`crates/curlbrew-providers`).
-5. **Fixtures and tests.** Capture the manager's real output into `Tests/Fixtures/` and add tests to `crates/curlbrew-providers/tests/providers.rs` that parse those fixtures via `ScriptedRunner`. Cover: inventory, search, one upgrade, and the refusal path when the CLI is missing.
+4. **Register it** in `ProviderCatalog` (`crates/curlbrew-providers/src/catalog.rs`), re-export it in `lib.rs`, add its `ProviderId` and icon in `crates/curlbrew-app`, and wire its section/demo/commands in `cli/src/core/categories.ts`, `cli/src/core/types.ts` and `cli/src/core/demo.ts`. Keep `PROVIDER_IDS` and the demo catalogs exhaustive so TypeScript catches missing branches.
+5. **Fixtures and tests.** Capture the manager's real output into `Tests/Fixtures/` and add tests to `crates/curlbrew-providers/tests/providers.rs` that parse those fixtures via `ScriptedRunner`. Cover: inventory, search, one upgrade, the refusal path when the CLI is missing, and any security guard (for example Cargo's dependency-confusion protection).
 6. **UI filters.** If the manager introduces a new `PackageKind`, extend the `PackageOrdering` filter tests in `crates/curlbrew-core/tests/core_tests.rs` — the "updates first" ordering must stay stable.
 
 ## Add an official curl installer
 
 `curl | sh` installers are the one place a shell is allowed, and only through the allowlist:
 
-1. Add the installer's exact command line and its uninstall command to `CurlCatalog` (`crates/curlbrew-providers/src/curl_catalog.rs`). The catalog entry documents where the app lands (`/Applications`, `~/Applications`, `~/.local/bin`) and what uninstall leaves behind.
+1. Add the installer's exact command line, uninstall command (when it has one), `binary`, `probe_paths`/`home_relative_file` and official `docs_url` to `CurlCatalog` (`crates/curlbrew-providers/src/curl_catalog.rs`). The catalog entry documents where the app lands (`/Applications`, `~/Applications`, `~/.local/bin`) and what uninstall leaves behind. Existing examples include Magpie, Starship, mise and Zed.
 2. Every catalog command flows through `AllowlistedShellRunner`; anything not in the catalog is refused before spawn. Keep it that way: the test suite asserts that an unknown line never runs.
-3. Add tests: matching entry plans the exact command, a lookalike with one character different is rejected, and uninstall uses the allowlisted line.
+3. Add tests in `crates/curlbrew-providers/tests/providers.rs`: matching entry plans the exact command, a lookalike with one character different is rejected, uninstall uses the allowlisted line, and probe paths/binary are present.
 
 ## Test the interface without a window
 

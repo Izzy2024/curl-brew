@@ -2,13 +2,13 @@
 
 [English](README.md) · **Español**
 
-App nativa de macOS **y CLI interactivo de terminal** para ver y administrar **Homebrew, npm, pnpm y bun**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
+App nativa de macOS **y CLI interactivo de terminal** para ver y administrar **Homebrew, npm, pnpm, bun y cargo**, y para lanzar instaladores oficiales por `curl` con el comando a la vista.
 
 La idea es la de [BrewUI](https://github.com/Homebrew/brewui): una ventana para quien no quiere vivir en la terminal, **sin esconder qué se va a ejecutar**. Cada acción muestra el comando exacto y pide confirmación antes de correrlo.
 
 El código es independiente. BrewUI es AGPL y este proyecto no reutiliza su código.
 
-Curlbrew 1.0.0 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
+Curlbrew 1.2.0 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
 
 Más documentación: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
@@ -45,7 +45,10 @@ curlbrew --demo       # catálogo de ejemplo; no lee ni modifica nada
 curlbrew --dry-run    # inventario real; simula sin ejecutar comandos
 curlbrew --plain      # resumen en texto plano de gestores, updates y curl
 curlbrew --json       # inventario y actualizaciones en JSON
+curlbrew --export     # manifiesto JSON determinista con inventario y comandos de reinstalación seguros
 ```
+
+`--export` incluye gestores y paquetes ordenados, instaladores oficiales detectados y comandos de reinstalación sin shell (por ejemplo `brew install --formula -- jq`, `npm install --global -- <pkg>` o `cargo install --locked -- <tool>`). Omite nombres inseguros y cualquier paquete con resumen `Origen: …` (instalaciones locales o git de Cargo), para no reinstalar por nombre algo que no vino del registro.
 
 ### Atajos del CLI
 
@@ -57,6 +60,7 @@ curlbrew --json       # inventario y actualizaciones en JSON
 | `v` | Comprobar **versión de Curlbrew CLI** en GitHub Releases (pie de barra lateral) |
 | `/` · `f` · `s` · `t` | Buscar · solo updates · cambiar orden · filtrar tipo |
 | `u` · `U` · `i` · `⌫` | Actualizar · actualizar todo · instalar remoto · desinstalar (doble pulsación con comando exacto a la vista) |
+| `Espacio` · `m` · `M` | Marcar/desmarcar paquetes para actualización múltiple · limpiar selección; `u` con selección usa `Action::UpgradeSelected` verificada por el motor |
 | `c` · `e` · `o` | Copiar comando · copiar error (y comandos sugeridos) · abrir web/docs |
 | `l` · `L` · `C` · `x` | Mostrar/ocultar registro · copiar log · limpiar log · detener operación |
 | `+` / `-` / `0` | Aumentar / reducir / restablecer tamaño de letra |
@@ -125,6 +129,10 @@ Las compilaciones usan siempre un `CARGO_TARGET_DIR` bajo `/tmp` (el Makefile us
 
 La interfaz la renderiza Rune (`rune`, `rune-kit`, `rune-mac`): vistas dibujadas por GPU, sin proyecto Xcode ni SwiftUI. Las mismas pantallas se prueban en modo headless — sin abrir ventana — con el `Runtime` de Rune, sus snapshots y sus APIs de accesibilidad.
 
+## App de escritorio (Rune)
+
+La ventana incluye selector de tema **Sistema / Claro / Oscuro** en la barra superior (persistido en `~/.config/curlbrew/preferences.json`), botones **Abrir web** y **Mostrar en Finder** en las fichas de paquetes e instaladores, y en la sección **Instaladores** un buscador con filtro de estado **Todos / Instalados / Disponibles**. Los gestores aparecen con su icono propio, incluido el nuevo icono de `cargo`.
+
 ## Qué administra
 
 | Gestor | Inventario | Buscar / instalar / quitar / actualizar |
@@ -133,8 +141,11 @@ La interfaz la renderiza Rune (`rune`, `rune-kit`, `rune-mac`): vistas dibujadas
 | npm | paquetes globales | sí |
 | pnpm | paquetes globales | sí. En conversación, "pmp" es pnpm |
 | bun | `~/.bun/install/global/package.json` | sí, siempre con `--global` |
+| cargo | herramientas instaladas con `cargo install --list` (`PackageKind::Tool`) | sí: `cargo install --locked -- <name>` y `cargo uninstall -- <name>`. Actualizaciones vía índice sparse oficial `https://index.crates.io`, con bloqueo de dependency confusion en locales/git |
 
-Los instaladores por `curl` solo corren si el texto coincide con la allowlist de `CurlCatalog`. Eso incluye Magpie (`curl -fsSL https://usemagpie.ai/install.sh | sh`): la app queda en `/Applications/magpie.app` o `~/Applications/magpie.app`, y el comando en `~/.local/bin/magpie`. Quitarla usa el mismo script con `--uninstall` y deja `~/.config/magpie` en su sitio.
+Los instaladores por `curl` solo corren si el texto coincide con la allowlist de `CurlCatalog`. Eso incluye Magpie (`curl -fsSL https://usemagpie.ai/install.sh | sh`): la app queda en `/Applications/magpie.app` o `~/Applications/magpie.app`, y el comando en `~/.local/bin/magpie`. Quitarla usa el mismo script con `--uninstall` y deja `~/.config/magpie` en su sitio. La allowlist incluye además **Starship** (`curl -sS https://starship.rs/install.sh | sh`), **mise** (`curl https://mise.run | sh`) y **Zed** (`curl -f https://zed.dev/install.sh | sh`), cada uno con sus rutas de sonda y documentación oficial.
+
+Cargo nunca envía a crates.io ni actualiza por nombre los paquetes instalados desde ruta local o git (`Origen: …`); además, una instalación estable no propone pre-releases y solo se aceptan nombres del alfabeto de crate (`[A-Za-z0-9_-]`).
 
 Un nombre de paquete no puede ser un flag (`--force`) y se pasa como argumento, nunca dentro de una cadena de shell.
 
@@ -168,7 +179,7 @@ Nada corre a ciegas:
 ```
 crates/
   curlbrew-core/        modelos, localizador de binarios, ejecutor argv (PTY), orden, progreso, feed de updates
-  curlbrew-providers/    Homebrew, npm, pnpm, bun y el catálogo allowlist de instaladores curl
+  curlbrew-providers/    Homebrew, npm, pnpm, bun, cargo y el catálogo allowlist de instaladores curl
   curlbrew-engine/       motor NDJSON sobre stdin/stdout para exponer core + providers al CLI
   curlbrew-app/          interfaz de escritorio Rune y AppModel
 cli/                     CLI interactivo en TypeScript + React 18 + @zenbu-labs/pixel
@@ -183,10 +194,10 @@ Sources/, Tests/         fuentes Swift conservadas como referencia 1:1 del port
 | Módulo | Responsabilidad |
 | --- | --- |
 | `curlbrew-core` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `VersionText`, `BinaryLocator`, `ProcessCommandRunner` (PTY + `CancelToken`), `ProgressParser`, `AppUpdateFeed`, `UpgradeBatch` |
-| `curlbrew-providers` | un `PackageProvider` por gestor; `ProviderCatalog`; `CurlCatalog` con `AllowlistedShellRunner` para los instaladores oficiales |
-| `curlbrew-engine` | servidor NDJSON con re-planificación y verificación `expected_commands` en servidor, progreso en vivo y `CancelToken` |
+| `curlbrew-providers` | un `PackageProvider` por gestor (incluido `CargoProvider`); `ProviderCatalog`; `CurlCatalog` con `AllowlistedShellRunner` para los instaladores oficiales |
+| `curlbrew-engine` | servidor NDJSON con re-planificación y verificación `expected_commands` en servidor (incluida `Action::UpgradeSelected`), progreso en vivo y `CancelToken` |
 | `curlbrew-app` | `RootView` (barra lateral), `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, `AppModel` (estado y operaciones) |
-| `cli/` | TUI en `@zenbu-labs/pixel` + React 18 (barra dot-matrix de progreso, errores copiables, registro en vivo, `--demo`/`--dry-run`/`--plain`/`--json`, comprobador de versión CLI) |
+| `cli/` | TUI en `@zenbu-labs/pixel` + React 18 (barra dot-matrix de progreso, multi-selección con `Espacio`/`m`/`M`, errores copiables, registro en vivo, `--demo`/`--dry-run`/`--plain`/`--json`/`--export`, comprobador de versión CLI) |
 
 El port a Rust se escribió 1:1 contra las fuentes Swift que siguen bajo `Sources/` como referencia; `docs/migration/baseline.md` captura la línea de partida. La arquitectura, el modelo de concurrencia y el plan de tests están documentados en [DOCUMENTATION.md](DOCUMENTATION.md).
 

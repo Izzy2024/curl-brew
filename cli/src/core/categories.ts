@@ -48,6 +48,12 @@ export const SECTIONS: Section[] = [
     blurb: "Global packages in ~/.bun/install/global.",
   },
   {
+    id: "cargo",
+    name: "cargo",
+    color: [245, 158, 11],
+    blurb: "Rust binary tools installed via cargo install.",
+  },
+  {
     id: "installers",
     name: "Installers",
     color: [34, 211, 238],
@@ -61,7 +67,7 @@ export const SECTION: Record<SectionId, Section> = Object.fromEntries(
 ) as Record<SectionId, Section>;
 
 /** Package managers, in the order the engine inventories them. */
-export const PROVIDER_IDS: ProviderId[] = ["homebrew", "npm", "pnpm", "bun"];
+export const PROVIDER_IDS: ProviderId[] = ["homebrew", "npm", "pnpm", "bun", "cargo"];
 
 /** True when the section is a single package manager. */
 export function isProviderSection(id: SectionId): id is ProviderId {

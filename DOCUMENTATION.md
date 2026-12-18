@@ -11,10 +11,10 @@ Four Rust crates plus the TypeScript/Pixel CLI frontend, with one direction of d
 ```mermaid
 flowchart LR
     subgraph cli["cli/ (TypeScript + React 18 + @zenbu-labs/pixel)"]
-        TUI["Pixel TUI · ProgressBarCanvas · plain/json"]
+        TUI["Pixel TUI · ProgressBarCanvas · plain/json · --export (core/export.ts)"]
     end
     subgraph engine["curlbrew-engine (NDJSON stdio)"]
-        E["EngineServer: re-plan + expected_commands verify"]
+        E["EngineServer: re-plan + expected_commands verify (Action::UpgradeSelected included)"]
     end
     subgraph app["curlbrew-app (Rune UI)"]
         V["Views: RootView, Overview, ProviderBrowser, InstallerBrowser, LogView, ConfirmDialog, InstallDialog, AppUpdateDialog"]
@@ -22,8 +22,8 @@ flowchart LR
     end
     subgraph providers["curlbrew-providers"]
         C["ProviderCatalog"]
-        P["HomebrewProvider · NpmProvider · PnpmProvider · BunProvider"]
-        K["CurlCatalog + AllowlistedShellRunner"]
+        P["HomebrewProvider · NpmProvider · PnpmProvider · BunProvider · CargoProvider"]
+        K["CurlCatalog (Magpie, Starship, mise, Zed…) + AllowlistedShellRunner"]
     end
     subgraph core["curlbrew-core"]
         R["ProcessCommandRunner: argv, PTY, CancelToken"]
@@ -61,15 +61,17 @@ Data flow for one operation:
 
 The same layers serve the update dialog: `AppUpdateFeed` validates the GitHub release, and the download/replace pipeline reuses the same strict checks (see [Security](#security-in-depth)).
 
+Multi-selection in the CLI sends a single `Action::UpgradeSelected { items }` semantic request; the engine de-duplicates the list, verifies every item still has a pending upgrade, and returns one `PlannedCommand` per package for the same verbatim `expected_commands` confirmation. `cli/src/core/export.ts` and `curlbrew --export` build a deterministic JSON manifest from the scan without running anything.
+
 ## Workspace layout
 
 | Crate | What lives there |
 | --- | --- |
 | `curlbrew-core` | Domain: `InstalledPackage`, `PackageUpgrade`, `PackageRef`, `PackageName`/`SearchText` validation, `BinaryLocator`, `PlannedCommand`/`CommandRunning`/`CancelToken`, `ProcessCommandRunner` (PTY), `ScriptedRunner` (deterministic test runner), `PackageOrdering` + `VersionText`, `ProgressParser` + `DownloadProgress`, `AppUpdateFeed`, `UpgradeBatch` |
-| `curlbrew-providers` | One `PackageProvider` per manager: `HomebrewProvider` (JSON v2 `brew` output), `NpmProvider`/`PnpmProvider` (registry + global lists), `BunProvider` (`~/.bun/install/global/package.json`), plus `ProviderCatalog` and `CurlCatalog` with `AllowlistedShellRunner` for the official `curl` installers |
-| `curlbrew-engine` | NDJSON stdio server bridging `curlbrew-core` + `curlbrew-providers` to the terminal CLI: streaming scans, server-side re-planning + `expected_commands` verification, live `ProgressParser` frames, `CancelToken` cancellation, and `--dry-run` simulation |
-| `curlbrew-app` | Rune interface: `RootView` sidebar plus `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, driven by `AppModel` |
-| `cli/` | TypeScript + React 18 + `@zenbu-labs/pixel` interactive terminal CLI (`bin/curlbrew.cjs`, `src/main.tsx`, `src/plain.ts`, `src/core/*`, `src/ui/*`) with compact dot-matrix progress bar, copyable error boxes, live log, and separated dependency (`r`) vs CLI version (`v`) checks |
+| `curlbrew-providers` | One `PackageProvider` per manager: `HomebrewProvider` (JSON v2 `brew` output), `NpmProvider`/`PnpmProvider` (registry + global lists), `BunProvider` (`~/.bun/install/global/package.json`), `CargoProvider` (`cargo install --list`, `PackageKind::Tool`, crates.io search and official sparse index CDN), plus `ProviderCatalog` and `CurlCatalog` with `AllowlistedShellRunner` for the official `curl` installers (`Magpie`, `starship`, `mise`, `zed` and existing entries) |
+| `curlbrew-engine` | NDJSON stdio server bridging `curlbrew-core` + `curlbrew-providers` to the terminal CLI: streaming scans, server-side re-planning + `expected_commands` verification for every action including `Action::UpgradeSelected`, live `ProgressParser` frames, `CancelToken` cancellation, and `--dry-run` simulation |
+| `curlbrew-app` | Rune interface: `RootView` sidebar plus `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, driven by `AppModel`; includes the `Sistema/Claro/Oscuro` theme selector, Open web / Reveal in Finder actions and installer search/status filters |
+| `cli/` | TypeScript + React 18 + `@zenbu-labs/pixel` interactive terminal CLI (`bin/curlbrew.cjs`, `src/main.tsx`, `src/plain.ts`, `src/core/*`, `src/core/export.ts`, `src/ui/*`) with compact dot-matrix progress bar, `Espacio`/`m`/`M` batch selection, copyable error boxes, live log, and separated dependency (`r`) vs CLI version (`v`) checks |
 
 `Sources/` and `Tests/CellarCoreTests|CellarProvidersTests` keep the Swift sources the Rust code was ported 1:1 from; `docs/migration/baseline.md` records the exact starting line (Swift LOC counts, 49-test suite, 0.3.2 bundle).
 
@@ -96,17 +98,18 @@ Each layer assumes the previous one can fail:
 6. **Safe progress capture.** The PTY (`nix::pty::openpty`) keeps Homebrew progress bars live without `unsafe`; if allocation fails the runner degrades to a plain pipe. Terminal escape sequences are stripped and spinner-only frames dropped before parsing.
 7. **Update validation.** `AppUpdateFeed` accepts only: payloads ≤ 1 MB, valid JSON objects, non-draft/non-prerelease releases, tags of the form `v` + exactly three ASCII-numeric components, an asset named `Curlbrew-{version}.zip`, and a download URL that must be exactly `https://github.com/Izzy2024/curl-brew/releases/download/v{version}/Curlbrew-{version}.zip` — no userinfo, query or fragment. The release **must** publish an `sha256:` digest; a release without one, or with a malformed one, is refused rather than installed unverified. The bundle then has to carry identifier `app.curlbrew.macos`, executable `Curlbrew` and the advertised version. The zip is expanded by `unpack_zip` (the `zip` crate), which rejects more than 10.000 entries and a declared uncompressed size over 200 MB **before writing anything**, refuses entries whose path escapes the destination, refuses absolute or escaping symlink entries, and caps the bytes it writes during decompression — so an archive bomb is stopped at the limit instead of after filling the disk. `codesign --verify` runs afterwards, but the bundle is ad-hoc signed, so that check only proves internal consistency; the guarantee that the bytes are the published ones comes from the mandatory digest.
 8. **No `unsafe`.** Workspace-wide `#![forbid(unsafe_code)]` — a lint error, not a convention.
-9. **Server-side re-planning in `curlbrew-engine`.** The terminal CLI never submits arbitrary `argv` or shell strings for execution. It requests a `plan` for a semantic action, displays the exact verbatim command to the user for double-press confirmation, and on confirm sends the semantic action plus `expected_commands`. `curlbrew-engine` re-plans via the provider or `CurlCatalog`, verifies every `display()` matches verbatim, and rejects any mismatch before spawning.
+9. **Server-side re-planning in `curlbrew-engine`.** The terminal CLI never submits arbitrary `argv` or shell strings for execution. It requests a `plan` for a semantic action, displays the exact verbatim command to the user for double-press confirmation, and on confirm sends the semantic action plus `expected_commands`. `curlbrew-engine` re-plans via the provider or `CurlCatalog`, verifies every `display()` matches verbatim, and rejects any mismatch before spawning. Multi-selection uses the same path through `Action::UpgradeSelected`.
+10. **Cargo dependency-confusion guard.** `CargoProvider` never sends local/git installs (`Origen: …`) to crates.io nor upgrades them by name; only crate-alphabet names (`[A-Za-z0-9_-]`) reach registry URLs, stable installs ignore pre-release candidates, and sparse-index lookups use the official `https://index.crates.io` layout. Web URLs reject userinfo/backslash authorities (`@` or `\\`), and helper child processes are reaped.
 
 ## Testing
 
 - **Updater limits are tested with real zips.** `crates/curlbrew-app/src/updater/install.rs` builds archives with the `zip` crate on disk and asserts that an oversized declared size is refused before anything is written, an entry that escapes the destination is refused, absolute symlinks are refused while relative ones are kept, too many entries are refused, `directory_size` ignores symlinks and refuses deep trees, and `copy_tree` recreates links instead of walking them.
-- **Integration tests, no UI.** `crates/curlbrew-core/tests/core_tests.rs` holds 35 tests: 27 ported 1:1 from `CoreTests.swift` (name/search validation, locator, shell rejection, update feed, bundle check, ordering, version comparison, progress parsing for Homebrew/`curl`/pnpm frames) plus cancellation coverage (pre-launch cancel, cancel during `Started`, killing `/bin/sleep` with and without a PTY) and an empty-argv case. `crates/curlbrew-providers/tests/providers.rs` holds 24 tests.
-- **Real fixtures.** `Tests/Fixtures/` contains actual CLI output (`brew-list-formula.txt`, `brew-list-cask.stderr.txt`, `brew-outdated.json`, `npm-ls-global.json`, `pnpm-list-global.json`, `pnpm-outdated.json`). Providers parse the real world, not synthetic JSON.
+- **Integration tests, no UI.** `crates/curlbrew-core/tests/core_tests.rs` holds 35 tests: 27 ported 1:1 from `CoreTests.swift` (name/search validation, locator, shell rejection, update feed, bundle check, ordering, version comparison, progress parsing for Homebrew/`curl`/pnpm frames) plus cancellation coverage (pre-launch cancel, cancel during `Started`, killing `/bin/sleep` with and without a PTY) and an empty-argv case. `crates/curlbrew-providers/tests/providers.rs` holds 35 tests, including `CargoProvider` installation parsing, sparse index URLs, upgrades/pre-release rules, search/details and shell-free planning, plus the expanded `CurlCatalog` entries.
+- **Real fixtures.** `Tests/Fixtures/` contains actual CLI output (`brew-list-formula.txt`, `brew-list-cask.stderr.txt`, `brew-outdated.json`, `npm-ls-global.json`, `pnpm-list-global.json`, `pnpm-outdated.json`, `cargo-install-list.txt`). Providers parse the real world, not synthetic JSON.
 - **`proptest` properties.** `PackageName::is_valid` never accepts dangerous shapes; `VersionText::compare` is reflexive, antisymmetric and numeric (`1.10.0 > 1.9.2`); `PlannedCommand::display` never leaves an argument with spaces, quotes or empty unquoted.
 - **Deterministic runner.** `ScriptedRunner` replays canned `Script`s keyed by argv, so provider logic is testable without any CLI installed.
-- **Headless UI.** The Rune screens are exercised without opening a window: a headless `Runtime` renders the views, `make snap` regenerates PNG captures, tree dumps assert view structure, and `accessibility_json()` asserts what assistive technology would read — including the confirmation dialog.
-- **Engine & CLI tests.** `crates/curlbrew-engine/tests/engine_tests.rs` holds 14 deterministic tests covering streaming scans, every plan variant, `expected_commands` mismatch refusal, invalid package names, `--dry-run`, progress streaming, `CancelToken`, and `AllowlistedShellRunner`. `cli/test/core.test.js` holds 28 `node:test` tests covering version comparison, package ordering, demo backend streaming/cancellation, launcher flags, `--plain`/`--json` output, and strict GitHub CLI release parsing.
+- **Headless UI.** The Rune screens are exercised without opening a window: a headless `Runtime` renders the views, `make snap` regenerates PNG captures, tree dumps assert view structure, and `accessibility_json()` asserts what assistive technology would read — including the confirmation dialog, theme cycling, installer filters and open-web/Finder previews. The workspace suite currently reports 203 passing tests (plus 3 environment-gated ignored), including 63 headless UI tests and 45 app unit tests.
+- **Engine & CLI tests.** `crates/curlbrew-engine/tests/engine_tests.rs` holds 19 deterministic tests covering streaming scans, every plan variant including `Action::UpgradeSelected`, `expected_commands` mismatch refusal, invalid package names, `--dry-run`, progress streaming, `CancelToken`, and `AllowlistedShellRunner`. `cli/test/core.test.js` holds 33 `node:test` tests covering version comparison, package ordering, Cargo sections and demo commands, demo backend streaming/cancellation, multi-selection, `--export` export manifests, launcher flags, `--plain`/`--json` output, and strict GitHub CLI release parsing.
 
 ## Packaging (macOS arm64)
 

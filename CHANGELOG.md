@@ -2,6 +2,20 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.2.0] - 2026-12-18
+
+### Added
+- **`CargoProvider` para herramientas instaladas con `cargo install`.** Nuevo quinto gestor (`cargo`, `PackageKind::Tool`) en el motor Rust, la app de escritorio Rune y el CLI Pixel. Inventaría `cargo install --list` (binarios, crates de una y varias herramientas, nombres de 2 y 3 letras), busca en crates.io con `curl`, resuelve `location` en `~/.cargo/bin` y consulta el índice sparse CDN oficial (`https://index.crates.io`) para detectar actualizaciones.
+- **Protección contra dependency confusion en Cargo.** Las instalaciones locales o desde git (`Origen: …`) nunca se envían a crates.io ni se actualizan por nombre; las pre-releases solo se consideran si la versión instalada ya es pre-release, y los nombres fuera del alfabeto de crate se rechazan antes de construir URLs. Los comandos de instalación usan siempre `cargo install --locked -- <name>` y la desinstalación `cargo uninstall -- <name>`.
+- **Ampliación de `CurlCatalog` con tres instaladores oficiales.** `starship` (`curl -sS https://starship.rs/install.sh | sh`), `mise` (`curl https://mise.run | sh`) y `zed` (`curl -f https://zed.dev/install.sh | sh`), con sus rutas de sonda, documentación y allowlist exacta.
+- **Mejoras de Desktop Rune.** Selector de tema `Sistema / Claro / Oscuro` persistido en `preferences.json`, botones **Abrir web** y **Mostrar en Finder** en gestores e instaladores, y buscador con filtro de estado (`Todos / Instalados / Disponibles`) en la sección Instaladores. Nuevo icono SVG de `cargo` en el catálogo de gestores.
+- **CLI Pixel y motor NDJSON.** Multi-selección de paquetes con `Espacio` / `m` / `M` y acción `Action::UpgradeSelected` re-planificada y verificada en el servidor, además de `curlbrew --export` para emitir un manifiesto JSON determinista con inventario y comandos de reinstalación seguros (incluye `cargo install --locked -- <name>`).
+
+### Fixed
+- **Validación estricta de URLs web.** `valid_web_url` rechaza cualquier autoridad con `@` o `\`, cerrando ambigüedades de userinfo y backslash.
+- **Sin procesos zombie al abrir web o Finder.** Los hijos de `/usr/bin/open` se esperan en un hilo ligero.
+- **Nombres de crate validados en fichas de crates.io.** `registry_details` exige solo `[A-Za-z0-9_-]` antes de construir la URL del registro.
+
 ## [1.1.2] - 2026-12-11
 
 ### Fixed

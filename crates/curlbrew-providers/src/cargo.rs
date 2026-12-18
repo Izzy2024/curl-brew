@@ -145,7 +145,12 @@ impl<L: Locating, R: CommandRunning> CargoProvider<L, R> {
         &self,
         package: &InstalledPackage,
     ) -> Result<PackageDetails, ProviderFailure> {
-        if !PackageName::is_valid(&package.name) {
+        if !PackageName::is_valid(&package.name)
+            || !package
+                .name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+        {
             return Err(ProviderFailure::new(
                 ProviderId::cargo(),
                 "Nombre no válido",
@@ -402,6 +407,7 @@ impl<L: Locating, R: CommandRunning> PackageProvider for CargoProvider<L, R> {
             if package.summary.starts_with("Origen: ") {
                 continue;
             }
+            let installed_is_stable = !package.version.contains('-');
             let Some(url) = Self::sparse_index_url(&package.name) else {
                 continue;
             };
@@ -429,6 +435,9 @@ impl<L: Locating, R: CommandRunning> PackageProvider for CargoProvider<L, R> {
                     continue;
                 };
                 if version.is_empty() {
+                    continue;
+                }
+                if installed_is_stable && version.contains('-') {
                     continue;
                 }
                 let replace = match &best {

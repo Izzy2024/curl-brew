@@ -2,13 +2,13 @@
 
 **English** · [Español](README.es.md)
 
-A native macOS app **and interactive terminal CLI** to browse and manage **Homebrew, npm, pnpm and bun**, and to run official `curl` installers with the command in plain sight.
+A native macOS app **and interactive terminal CLI** to browse and manage **Homebrew, npm, pnpm, bun and cargo**, and to run official `curl` installers with the command in plain sight.
 
 The idea comes from [BrewUI](https://github.com/Homebrew/brewui): a window for people who don't want to live in the terminal, **without hiding what is about to run**. Every action shows the exact command and asks for confirmation before running it.
 
 The code is independent. BrewUI is AGPL and this project does not reuse its code.
 
-Curlbrew 1.0.0 is written in **Rust** with the interface rendered on the GPU by [Rune](https://github.com/anomalyco/rune). The whole workspace compiles with `#![forbid(unsafe_code)]`, and the command runner, ordering, progress parsing and update validation are plain, testable Rust with no shell in sight.
+Curlbrew 1.2.0 is written in **Rust** with the interface rendered on the GPU by [Rune](https://github.com/anomalyco/rune). The whole workspace compiles with `#![forbid(unsafe_code)]`, and the command runner, ordering, progress parsing and update validation are plain, testable Rust with no shell in sight.
 
 Further reading: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
@@ -45,7 +45,10 @@ curlbrew --demo       # made-up catalog, reads and modifies nothing
 curlbrew --dry-run    # real inventory, simulates execution without running commands
 curlbrew --plain      # plain text summary of managers, updates and curl tools
 curlbrew --json       # machine-readable JSON inventory and updates
+curlbrew --export     # deterministic JSON manifest with inventory and safe reinstall commands
 ```
+
+`--export` emits managers and packages in stable order, detected official installers, and shell-free reinstall commands (for example `brew install --formula -- jq`, `npm install --global -- <pkg>` or `cargo install --locked -- <tool>`). It omits unsafe names and any package whose summary is `Origen: …` (local or git Cargo installs), so something that did not come from the registry is never reinstalled by name.
 
 ### CLI shortcuts
 
@@ -57,6 +60,7 @@ curlbrew --json       # machine-readable JSON inventory and updates
 | `v` | Check **Curlbrew CLI version** against GitHub Releases (sidebar footer) |
 | `/` · `f` · `s` · `t` | Filter · updates only · cycle sort · cycle kind |
 | `u` · `U` · `i` · `⌫` | Upgrade · upgrade all · remote install · uninstall (double-press with verbatim command preview) |
+| `Space` · `m` · `M` | Mark/unmark packages for batch upgrade · clear selection; `u` with a selection uses the engine-verified `Action::UpgradeSelected` |
 | `c` · `e` · `o` | Copy command · copy error (plus suggested commands) · open homepage/docs |
 | `l` · `L` · `C` · `x` | Toggle live log · copy log · clear log · cancel running operation |
 | `+` / `-` / `0` | Increase / decrease / reset font size |
@@ -125,6 +129,10 @@ Builds always use a `CARGO_TARGET_DIR` under `/tmp` (the Makefile defaults to `/
 
 The interface is rendered by Rune (`rune`, `rune-kit`, `rune-mac`): GPU-drawn views, no Xcode project, no SwiftUI. The same screens are tested headless — without opening a window — through Rune's `Runtime`, snapshot and accessibility APIs.
 
+## Desktop app (Rune)
+
+The window includes a **System / Light / Dark** theme selector in the toolbar (persisted in `~/.config/curlbrew/preferences.json`), **Open website** and **Reveal in Finder** buttons on package and installer detail cards, and a search box with an **All / Installed / Available** status filter in the **Installers** section. Each manager has its own icon, including the new `cargo` icon.
+
 ## What it manages
 
 | Manager | Inventory | Search / install / remove / upgrade |
@@ -133,8 +141,11 @@ The interface is rendered by Rune (`rune`, `rune-kit`, `rune-mac`): GPU-drawn vi
 | npm | global packages | yes |
 | pnpm | global packages | yes. In conversation, "pmp" means pnpm |
 | bun | `~/.bun/install/global/package.json` | yes, always with `--global` |
+| cargo | tools installed with `cargo install --list` (`PackageKind::Tool`) | yes: `cargo install --locked -- <name>` and `cargo uninstall -- <name>`. Upgrades via the official `https://index.crates.io` sparse index, with dependency-confusion protection for local/git installs |
 
-`curl` installers only run if the text matches the allowlist in `CurlCatalog`. That includes Magpie (`curl -fsSL https://usemagpie.ai/install.sh | sh`): the app lands in `/Applications/magpie.app` or `~/Applications/magpie.app`, and the command in `~/.local/bin/magpie`. Removing it uses the same script with `--uninstall` and leaves `~/.config/magpie` in place.
+`curl` installers only run if the text matches the allowlist in `CurlCatalog`. That includes Magpie (`curl -fsSL https://usemagpie.ai/install.sh | sh`): the app lands in `/Applications/magpie.app` or `~/Applications/magpie.app`, and the command in `~/.local/bin/magpie`. Removing it uses the same script with `--uninstall` and leaves `~/.config/magpie` in place. The allowlist also includes **Starship** (`curl -sS https://starship.rs/install.sh | sh`), **mise** (`curl https://mise.run | sh`) and **Zed** (`curl -f https://zed.dev/install.sh | sh`), each with its probe paths and official documentation.
+
+Cargo never sends local or git installs (`Origen: …`) to crates.io nor upgrades them by name; a stable install never proposes pre-releases, and only crate-alphabet names (`[A-Za-z0-9_-]`) are accepted.
 
 A package name cannot be a flag (`--force`) and is passed as an argument, never inside a shell string.
 
@@ -168,7 +179,7 @@ Nothing runs blindly:
 ```
 crates/
   curlbrew-core/        models, binary locator, argv runner (PTY), ordering, progress parsing, update feed
-  curlbrew-providers/    Homebrew, npm, pnpm, bun and the allowlisted curl installer catalog
+  curlbrew-providers/    Homebrew, npm, pnpm, bun, cargo and the allowlisted curl installer catalog
   curlbrew-engine/       NDJSON stdio engine exposing core + providers to the CLI
   curlbrew-app/          Rune desktop interface and AppModel
 cli/                     TypeScript + React 18 + @zenbu-labs/pixel interactive terminal CLI
@@ -183,10 +194,10 @@ Sources/, Tests/         Swift sources kept as the 1:1 reference for the Rust po
 | Module | Responsibility |
 | --- | --- |
 | `curlbrew-core` | `InstalledPackage`, `PackageUpgrade`, `PackageOrdering`, `VersionText`, `BinaryLocator`, `ProcessCommandRunner` (PTY + `CancelToken`), `ProgressParser`, `AppUpdateFeed`, `UpgradeBatch` |
-| `curlbrew-providers` | one `PackageProvider` per manager; `ProviderCatalog`; `CurlCatalog` with `AllowlistedShellRunner` for the official installers |
-| `curlbrew-engine` | NDJSON stdio server with server-side re-planning & `expected_commands` verification, streaming progress and `CancelToken` support |
+| `curlbrew-providers` | one `PackageProvider` per manager (including `CargoProvider`); `ProviderCatalog`; `CurlCatalog` with `AllowlistedShellRunner` for the official installers |
+| `curlbrew-engine` | NDJSON stdio server with server-side re-planning & `expected_commands` verification (including `Action::UpgradeSelected`), streaming progress and `CancelToken` support |
 | `curlbrew-app` | `RootView` (sidebar), `Overview`, `ProviderBrowser`, `InstallerBrowser`, `LogView`, `ConfirmDialog`, `InstallDialog`, `AppUpdateDialog`, `AppModel` (state and operations) |
-| `cli/` | `@zenbu-labs/pixel` + React 18 TUI (dot-matrix progress bar, copyable errors, live log, `--demo`/`--dry-run`/`--plain`/`--json`, CLI self-update check) |
+| `cli/` | `@zenbu-labs/pixel` + React 18 TUI (dot-matrix progress bar, `Space`/`m`/`M` multi-selection, copyable errors, live log, `--demo`/`--dry-run`/`--plain`/`--json`/`--export`, CLI self-update check) |
 
 The Rust port was written 1:1 against the Swift sources that stay under `Sources/` as reference; `docs/migration/baseline.md` captures the line the port started from. The architecture, concurrency model and testing setup are documented in [DOCUMENTATION.md](DOCUMENTATION.md).
 

@@ -31,7 +31,10 @@ pub(crate) fn valid_web_url(url: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
+    if authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let host = authority;
     !host.is_empty()
         && !host.starts_with(':')
         && host.chars().any(|character| character.is_alphanumeric())
@@ -233,7 +236,12 @@ impl AppState {
             .stderr(Stdio::null())
             .spawn();
         match spawned {
-            Ok(_) => self.show_notice(format!("Abriendo {trimmed}"), false),
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                self.show_notice(format!("Abriendo {trimmed}"), false);
+            }
             Err(_) => self.show_notice("No se pudo abrir la dirección web", true),
         }
     }
@@ -259,7 +267,12 @@ impl AppState {
             .stderr(Stdio::null())
             .spawn();
         match spawned {
-            Ok(_) => self.show_notice(format!("Mostrando {trimmed} en Finder"), false),
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                self.show_notice(format!("Mostrando {trimmed} en Finder"), false);
+            }
             Err(_) => self.show_notice("No se pudo mostrar la ruta en Finder", true),
         }
     }

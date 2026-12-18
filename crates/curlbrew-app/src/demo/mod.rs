@@ -1,7 +1,7 @@
 //! Datos y gestores de demostración.
 //!
 //! Las escenas de `--scene` y las pruebas headless necesitan un estado ya poblado, sin depender
-//! de que este Mac tenga `brew`, `npm`, `pnpm` o `bun` instalados. Este módulo construye
+//! de que este Mac tenga `brew`, `npm`, `pnpm`, `bun` o `cargo` instalados. Este módulo construye
 //! [`AppState`] con gestores falsos pero realistas, un ejecutor [`ScriptedRunner`] que nunca toca
 //! el sistema y un catálogo de instaladores fijo, e inyecta todo por el mismo constructor que usa
 //! la producción ([`AppState::with_backends`]).
@@ -85,6 +85,7 @@ enum Style {
     Npm,
     Pnpm,
     Bun,
+    Cargo,
 }
 
 impl Style {
@@ -102,6 +103,12 @@ impl Style {
             (Self::Bun, Verb::Install) => vec!["bun".into(), "add".into(), "-g".into()],
             (Self::Bun, Verb::Uninstall) => vec!["bun".into(), "remove".into(), "-g".into()],
             (Self::Bun, Verb::Upgrade) => vec!["bun".into(), "update".into(), "-g".into()],
+            (Self::Cargo, Verb::Install | Verb::Upgrade) => {
+                vec!["cargo".into(), "install".into(), "--locked".into(), "--".into()]
+            }
+            (Self::Cargo, Verb::Uninstall) => {
+                vec!["cargo".into(), "uninstall".into(), "--".into()]
+            }
         };
         if let Some(name) = name {
             argv.push(name.to_owned());
@@ -234,7 +241,7 @@ mod catalog;
 
 pub use catalog::installers;
 
-use catalog::{bun, homebrew, npm, pnpm};
+use catalog::{bun, cargo, homebrew, npm, pnpm};
 
 /// Un estado de demostración y el ejecutor usado, para poder comprobar qué corrió.
 pub struct Demo {
@@ -253,6 +260,7 @@ pub fn demo() -> Demo {
         Arc::new(npm()),
         Arc::new(pnpm()),
         Arc::new(bun()),
+        Arc::new(cargo()),
     ];
     let runner = Arc::new(ScriptedRunner::new());
     seed_scripts(&runner);
@@ -263,7 +271,7 @@ pub fn demo() -> Demo {
         .with_installers(installers())
         .with_version("1.0.0");
     state.reload_blocking();
-    state.show_notice("Cuatro gestores leídos · 3 actualizaciones pendientes", false);
+    state.show_notice("Cinco gestores leídos · 3 actualizaciones pendientes", false);
     Demo { state, runner }
 }
 
@@ -273,6 +281,7 @@ fn locator_paths() -> HashMap<String, String> {
         ("npm", "/opt/homebrew/bin/npm"),
         ("pnpm", "/opt/homebrew/bin/pnpm"),
         ("bun", "/Users/demo/.bun/bin/bun"),
+        ("cargo", "/Users/demo/.cargo/bin/cargo"),
         ("magpie", "/Applications/Magpie.app/Contents/MacOS/magpie"),
         ("starship", "/Users/demo/.local/bin/starship"),
     ]
@@ -288,6 +297,7 @@ fn seed_scripts(runner: &ScriptedRunner) {
         (Style::Npm, vec!["typescript", "turbo", "serve"]),
         (Style::Pnpm, vec!["nx"]),
         (Style::Bun, vec!["esbuild"]),
+        (Style::Cargo, vec!["ripgrep", "bat"]),
     ] {
         for name in packages {
             for verb in [Verb::Install, Verb::Uninstall, Verb::Upgrade] {
@@ -362,11 +372,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn demo_has_four_managers_and_three_upgrades() {
+    fn demo_has_five_managers_and_three_upgrades() {
         let demo = demo();
-        assert_eq!(demo.state.snapshots.len(), 4);
+        assert_eq!(demo.state.snapshots.len(), 5);
         assert_eq!(demo.state.total_upgrade_count(), 3);
         assert!(demo.state.installers.iter().any(|s| s.id() == "magpie"));
+        assert!(demo.state.packages.iter().any(|p| p.provider == ProviderId::cargo() && p.kind == PackageKind::Tool));
     }
 
     #[test]

@@ -489,6 +489,9 @@ mod tests {
             "https:///sin-host",
             "https://brew.sh/con espacios",
             "https://brew.sh/\npath",
+            "https://user@brew.sh/",
+            "https://user:pass@brew.sh/",
+            "https:\\\\brew.sh/",
         ] {
             state.open_web(invalid);
             assert!(
