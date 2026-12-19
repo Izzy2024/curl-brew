@@ -73,6 +73,7 @@ node_major() {
 }
 
 check_prerequisites() {
+  local skip_build="${1:-0}"
   local install_hint="Install Node.js >= 20.11 from https://nodejs.org"
   case "$OS" in
     Darwin) install_hint="Install Node.js >= 20.11 with: brew install node" ;;
@@ -84,6 +85,9 @@ check_prerequisites() {
   major="$(node_major)"
   if [ "${major:-0}" -lt 20 ]; then
     die "node $(node -v 2>/dev/null) is too old; Curlbrew CLI needs >= 20.11. $install_hint"
+  fi
+  if [ "$OS" = "Linux" ] && [ "$skip_build" != "1" ] && [ "${CURLBREW_SKIP_PIXEL_DOWNLOAD:-0}" != "1" ]; then
+    command -v unzip >/dev/null 2>&1 || die "unzip is required on Linux to unpack @zenbu-labs/pixel. Install it with: sudo apt install unzip (or dnf/pacman)."
   fi
 }
 
@@ -132,7 +136,13 @@ build_cli() {
     export PIXEL_SKIP_DOWNLOAD=1
   fi
   step "Installing CLI dependencies"
+  # Keep TMPDIR on the same filesystem as cli/node_modules: on Linux, /tmp is often a
+  # separate tmpfs mount, which makes @zenbu-labs/pixel's postinstall fs.renameSync fail
+  # with EXDEV (cross-device link not permitted).
   (
+    cli_tmp="$(mktemp -d "$CLI_DIR/.curlbrew-tmp.XXXXXX")"
+    trap 'rm -rf "$cli_tmp"' EXIT
+    export TMPDIR="$cli_tmp"
     cd "$CLI_DIR"
     if [ -f package-lock.json ]; then
       npm ci --no-audit --no-fund
@@ -269,7 +279,7 @@ main() {
   done
 
   say "${BOLD}curlbrew${RESET} ${DIM}installing into $INSTALL_DIR${RESET}"
-  check_prerequisites
+  check_prerequisites "$skip_build"
 
   if [ "$skip_engine" = "0" ]; then
     if install_engine; then engine_built="1"; fi

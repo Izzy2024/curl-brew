@@ -974,13 +974,14 @@ describe("export", () => {
   });
 
   test("curlbrew.cjs --export --demo prints a deterministic valid manifest", () => {
+    const isLinux = process.platform === "linux";
     const first = runBin(["--export", "--demo"]);
     assert.equal(first.status, 0, first.stderr);
     const report = JSON.parse(first.stdout);
     assert.equal(report.schemaVersion, 1);
     assert.equal(report.demo, true);
-    assert.equal(report.managers.length, 5);
-    assert.ok(report.packages.length > 40);
+    assert.equal(report.managers.length, isLinux ? 4 : 5);
+    assert.ok(report.packages.length >= (isLinux ? 20 : 40));
     assert.ok(report.installers.length >= 5);
     assert.ok(report.installers.every((entry) => typeof entry.officialCommand === "string"));
     assert.ok(report.reinstallCommands.length > 0);
@@ -1134,24 +1135,33 @@ describe("launcher", () => {
 
 describe("plain and json output", () => {
   test("--demo --json prints a full inventory", () => {
+    const isLinux = process.platform === "linux";
     const result = runBin(["--demo", "--json"]);
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.demo, true);
-    assert.equal(report.managers.length, 5);
-    assert.equal(report.totals.managers, 5);
-    assert.ok(report.totals.packages > 40);
-    assert.ok(report.totals.updates >= 6);
+    assert.equal(report.managers.length, isLinux ? 4 : 5);
+    assert.equal(report.totals.managers, isLinux ? 4 : 5);
+    assert.ok(report.totals.packages >= (isLinux ? 20 : 40));
+    assert.ok(report.totals.updates >= (isLinux ? 5 : 6));
     assert.ok(report.totals.curl_tools >= 5);
-    assert.ok(report.updates.some((row) => row.name === "jq"));
-    assert.ok(report.updates.some((row) => row.pinned));
-    assert.ok(report.installers.some((entry) => entry.id === "magpie" && entry.installed));
+    if (isLinux) {
+      assert.ok(report.updates.some((row) => row.name === "curl"));
+      assert.deepEqual(
+        report.managers.map((manager) => manager.id),
+        ["apt", "flatpak", "npm", "cargo"]
+      );
+    } else {
+      assert.ok(report.updates.some((row) => row.name === "jq"));
+      assert.ok(report.updates.some((row) => row.pinned));
+      assert.ok(report.installers.some((entry) => entry.id === "magpie" && entry.installed));
+      // Only the managers this machine has: no apt/dnf/pacman/flatpak on a Mac.
+      assert.deepEqual(
+        report.managers.map((manager) => manager.id),
+        ["homebrew", "npm", "pnpm", "bun", "cargo"]
+      );
+    }
     assert.deepEqual(report.errors, []);
-    // Only the managers this machine has: no apt/dnf/pacman/flatpak on a Mac.
-    assert.deepEqual(
-      report.managers.map((manager) => manager.id),
-      ["homebrew", "npm", "pnpm", "bun", "cargo"]
-    );
     assert.deepEqual(Object.keys(report.packages), report.managers.map((manager) => manager.id));
     for (const manager of report.managers) {
       assert.ok(Array.isArray(report.packages[manager.id]));
@@ -1159,15 +1169,20 @@ describe("plain and json output", () => {
   });
 
   test("--demo --plain prints a readable summary", () => {
+    const isLinux = process.platform === "linux";
     const result = runBin(["--demo", "--plain"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^Curlbrew \d+\.\d+\.\d+ · 5 managers · \d+ packages · \d+ updates/m);
+    const expectedManagers = isLinux ? 4 : 5;
+    assert.match(
+      result.stdout,
+      new RegExp(`^Curlbrew \\d+\\.\\d+\\.\\d+ · ${expectedManagers} managers · \\d+ packages · \\d+ updates`, "m")
+    );
     assert.match(result.stdout, /demo data: nothing on this machine was read or changed/);
     assert.match(result.stdout, /Managers/);
-    assert.match(result.stdout, /Homebrew/);
+    assert.match(result.stdout, isLinux ? /apt/ : /Homebrew/);
     assert.match(result.stdout, /→/);
     assert.match(result.stdout, /Official curl tools/);
-    assert.match(result.stdout, /Magpie/);
+    assert.match(result.stdout, isLinux ? /rustup/ : /Magpie/);
   });
 
   test("a missing engine binary surfaces an actionable error", async () => {

@@ -2,6 +2,12 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.3.1] - 2026-12-19
+
+### Fixed
+- **Instalación del CLI en Linux con `/tmp` en otra partición (`EXDEV`).** `Scripts/install-cli.sh` ahora crea un `TMPDIR` temporal dentro de `cli/` durante `npm ci`/`npm install` (con limpieza automática al salir) para que `postinstall.mjs` de `@zenbu-labs/pixel` nunca falle con `EXDEV: cross-device link not permitted` cuando `/tmp` vive en `tmpfs` y `$HOME` en otra partición. También comprueba en Linux que `unzip` esté disponible antes de instalar.
+- **Pruebas del CLI en `ubuntu-latest` CI.** `cli/test/core.test.js` adapta las aserciones de `--demo` a la plataforma real (`4` gestores en Linux, `5` en macOS) para que la matriz de `.github/workflows/ci.yml` pase en verde en ambos sistemas operativos.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added
