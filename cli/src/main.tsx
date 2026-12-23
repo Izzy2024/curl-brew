@@ -9,7 +9,7 @@ const demoLinux = args.includes("--demo-linux");
 const demo = args.includes("--demo") || demoLinux;
 const dryRun = args.includes("--dry-run");
 const backend = demo
-    ? createDemoClient(demoLinux ? { platform: "linux" } : {})
+    ? createDemoClient(demoLinux ? { platform: "linux", requireSudoAuth: true } : {})
     : createEngineClient();
 const store = new Store({ backend, demo, dryRun });
 
@@ -136,14 +136,42 @@ function installKey(key: string, text: string | undefined): boolean {
     return false;
 }
 
+/** Keys while the masked sudo password overlay is active. */
+function passwordKey(
+    key: string,
+    text: string | undefined,
+    mods: { ctrl: boolean; alt: boolean; super: boolean; shift: boolean },
+): boolean {
+    const modal = store.get().passwordModal;
+    if (!modal) return false;
+    if (key === "escape") return store.cancelPassword(), true;
+    if (modal.busy) return true;
+    if (mods.ctrl || mods.super) return true;
+    switch (key) {
+        case "enter":
+            return void store.submitPassword(), true;
+        case "backspace":
+        case "delete":
+            return store.typePassword(modal.value.slice(0, -1)), true;
+        case "space":
+            if (!text) return store.typePassword(modal.value + " "), true;
+            break;
+    }
+    if (text && text.length > 0 && !/[\r\n\t\x00-\x1f\x7f]/.test(text)) {
+        store.typePassword(modal.value + text);
+    }
+    return true;
+}
+
 const root = createRoot({
     name: "curlbrew",
     onKey(event) {
         if (event.kind === "release") return;
         const { key, mods, text } = event;
         if (mods.ctrl && key === "c") return quit(), true;
-        if (mods.ctrl || mods.alt || mods.super) return;
         const state = store.get();
+        if (state.passwordModal) return passwordKey(key, text, mods);
+        if (mods.ctrl || mods.alt || mods.super) return;
         if (state.filterMode) return filterKey(key, text);
         if (state.installModal) return installKey(key, text);
         const isUpperM = key === "M" || text === "M" || (key === "m" && mods.shift);

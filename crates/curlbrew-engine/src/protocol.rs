@@ -11,6 +11,59 @@ use curlbrew_core::{
 use curlbrew_providers::{CurlInstallerStatus, CurlPresence};
 use serde::{Deserialize, Serialize};
 
+/// Sensitive text (such as a `sudo` password) that is redacted in `Debug` and zeroed on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretText {
+    bytes: Vec<u8>,
+}
+
+impl SecretText {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            bytes: value.into().into_bytes(),
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        self.bytes.fill(0);
+        self.bytes.clear();
+    }
+}
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"[REDACTED]\"")
+    }
+}
+
+impl Serialize for SecretText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match std::str::from_utf8(&self.bytes) {
+            Ok(text) => serializer.serialize_str(text),
+            Err(_) => serializer.serialize_str(&String::from_utf8_lossy(&self.bytes)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(Self {
+            bytes: text.into_bytes(),
+        })
+    }
+}
+
 /// One request from the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -42,6 +95,15 @@ pub enum Request {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Re-plan `action`, verify `expected_commands`, validate `sudo_password`, then run it.
+    ExecuteSudo {
+        id: u64,
+        action: Action,
+        expected_commands: Vec<String>,
+        #[serde(default)]
+        dry_run: bool,
+        sudo_password: SecretText,
+    },
     /// Cancel the running scan or execution through its [`CancelToken`](curlbrew_core::CancelToken).
     Cancel { id: u64 },
 }
@@ -56,6 +118,7 @@ impl Request {
             | Self::Search { id, .. }
             | Self::Plan { id, .. }
             | Self::Execute { id, .. }
+            | Self::ExecuteSudo { id, .. }
             | Self::Cancel { id } => *id,
         }
     }

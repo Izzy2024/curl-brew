@@ -195,13 +195,35 @@ pub trait CommandRunning: Send + Sync {
         on_event: &mut dyn FnMut(OperationEvent),
     );
 
+    /// Runs `command` while writing optional `stdin` bytes to a private child pipe and closing
+    /// it immediately so the child sees EOF. Implementations that do not support stdin ignore it.
+    fn run_streaming_with_stdin(
+        &self,
+        command: &PlannedCommand,
+        stdin: Option<&[u8]>,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(OperationEvent),
+    ) {
+        let _ = stdin;
+        self.run_streaming(command, cancel, on_event);
+    }
+
     fn collect(&self, command: &PlannedCommand) -> CommandResult {
         self.collect_with_cancel(command, &CancelToken::new())
     }
 
     fn collect_with_cancel(&self, command: &PlannedCommand, cancel: &CancelToken) -> CommandResult {
+        self.collect_with_stdin(command, None, cancel)
+    }
+
+    fn collect_with_stdin(
+        &self,
+        command: &PlannedCommand,
+        stdin: Option<&[u8]>,
+        cancel: &CancelToken,
+    ) -> CommandResult {
         let mut result = CommandResult::default();
-        self.run_streaming(command, cancel, &mut |event| match event {
+        self.run_streaming_with_stdin(command, stdin, cancel, &mut |event| match event {
             OperationEvent::Started => {}
             OperationEvent::Stdout(text) => result.stdout.push_str(&text),
             OperationEvent::Stderr(text) => result.stderr.push_str(&text),

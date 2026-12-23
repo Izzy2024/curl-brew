@@ -2,6 +2,15 @@
 
 All notable changes to Curlbrew will be documented in this file.
 
+## [1.3.2] - 2026-12-23
+
+### Added
+- **Ventana de contraseña `sudo` integrada en el CLI de Linux.** Cuando una acción de `apt`, `dnf` o `pacman` requiere elevación y la sesión `sudo` no tiene ticket activo, `curlbrew` abre automáticamente un modal enmascarado (`••••••••`) dentro de la propia interfaz antes de lanzar ningún paso. La contraseña se envía por una tubería `stdin` privada a `sudo -S -p "" -v` (nunca en `argv`, variables de entorno, disco ni registros), se borra de memoria al finalizar sin usar `unsafe` (`SecretText` / `ZeroizingBytes`), aprovecha la caché de `sudo` para las operaciones siguientes (con respaldo automático `sudo -S -p "" --` si `sudoers` desactiva la caché con `timestamp_timeout=0`), y permite reintentar al instante con error en línea si la clave es incorrecta o cancelar con `Esc`. Soporta caracteres con `AltGr` en teclados internacionales.
+- **Tubería `stdin` segura en `curlbrew-core`.** `CommandRunning::run_streaming_with_stdin` y `ProcessCommandRunner` soportan entregar un búfer privado a `stdin` y cerrarlo de inmediato para EOF, manteniendo `stdout` en PTY y `#![forbid(unsafe_code)]`.
+
+### Fixed
+- **CI en `ubuntu-latest` 100 % en verde.** Se corrigieron dos aserciones específicas de macOS en pruebas ejecutadas en Linux: `plan_covers_every_action_kind` en `crates/curlbrew-engine/tests/engine_tests.rs` (que esperaba `/bin/zsh` en lugar del shell de la plataforma `/bin/bash`) y la prueba `--export --demo` de `cli/test/core.test.js` (donde el paquete `curl` del catálogo `apt` disparaba `!command.includes("curl")`).
+
 ## [1.3.1] - 2026-12-19
 
 ### Fixed

@@ -5,19 +5,53 @@
 
 use crate::protocol::{
     Action, CommandDto, DetailsDto, Event, EventBody, InstallerDto, PackageDto, ProgressDto,
-    ProviderSnapshotDto, RemotePackageDto, Request, UpgradeDto,
+    ProviderSnapshotDto, RemotePackageDto, Request, SecretText, UpgradeDto,
 };
 use curlbrew_core::{
-    BinaryLocator, CancelToken, CommandRunning, InstalledPackage, OperationEvent, PackageKind,
-    PackageName, PackageProvider, PackageRef, PackageUpgrade, PlannedCommand, ProcessCommandRunner,
-    ProgressParser, ProviderAvailability, ProviderId, package_identity,
+    BinaryLocator, CancelToken, CommandDefaults, CommandRunning, InstalledPackage, OperationEvent,
+    PackageKind, PackageName, PackageProvider, PackageRef, PackageUpgrade, PlannedCommand,
+    ProcessCommandRunner, ProgressParser, ProviderAvailability, ProviderId, package_identity,
 };
 use curlbrew_providers::{
     AllowlistedShellRunner, CurlCatalog, CurlInstaller, CurlInstallerStatus, ProviderCatalog,
 };
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+
+/// Error emitted when an elevated plan needs `sudo` authentication before any step starts.
+pub const SUDO_AUTH_REQUIRED_ERROR: &str = "Se requiere contraseña de administrador (sudo). Ejecuta «sudo -v» en tu terminal o introduce tu contraseña en Curlbrew.";
+
+/// Error emitted when the supplied `sudo` password is rejected by `sudo -S -v`.
+pub const SUDO_AUTH_FAILED_ERROR: &str = "Contraseña de administrador incorrecta (sudo).";
+
+/// Newline-terminated secret buffer that zeroes its bytes on drop (without `unsafe`).
+struct SecretLine(Vec<u8>);
+
+impl SecretLine {
+    fn from_secret(secret: &SecretText) -> Self {
+        let raw = secret.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len() + 1);
+        bytes.extend_from_slice(raw);
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        Self(bytes)
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for SecretLine {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        self.0.clear();
+    }
+}
 
 /// Where serialized events go. `main` writes them to a `Mutex<Stdout>`; tests collect them.
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
@@ -167,7 +201,25 @@ impl EngineServer {
                 dry_run,
             } => {
                 self.start_operation(id, move |server, token| {
-                    server.run_execute(id, &action, &expected_commands, dry_run, token);
+                    server.run_execute(id, &action, &expected_commands, dry_run, None, token);
+                });
+            }
+            Request::ExecuteSudo {
+                id,
+                action,
+                expected_commands,
+                dry_run,
+                sudo_password,
+            } => {
+                self.start_operation(id, move |server, token| {
+                    server.run_execute(
+                        id,
+                        &action,
+                        &expected_commands,
+                        dry_run,
+                        Some(sudo_password),
+                        token,
+                    );
                 });
             }
             Request::Plan { id, action } => self.respond_plan(id, &action),
@@ -703,12 +755,112 @@ impl EngineServer {
 
     // --- execution --------------------------------------------------------------------
 
+    /// Returns the `sudo` executable when `command` is an elevated `sudo -n <tool> ...` plan.
+    fn sudo_binary(command: &PlannedCommand) -> Option<&str> {
+        let first = command.argv.first()?;
+        let second = command.argv.get(1)?;
+        if command.argv.len() < 3 || second != "-n" {
+            return None;
+        }
+        let name = Path::new(first.as_str()).file_name()?.to_str()?;
+        (name == "sudo").then_some(first.as_str())
+    }
+
+    /// Builds `sudo -n -v` (check cached ticket) or `sudo -S -p "" -v` (validate password).
+    fn sudo_validate_command(sudo_bin: &str, use_stdin: bool) -> PlannedCommand {
+        let argv = if use_stdin {
+            vec![
+                sudo_bin.to_owned(),
+                "-S".to_owned(),
+                "-p".to_owned(),
+                String::new(),
+                "-v".to_owned(),
+            ]
+        } else {
+            vec![sudo_bin.to_owned(), "-n".to_owned(), "-v".to_owned()]
+        };
+        let env = BTreeMap::from([
+            ("LC_ALL".to_owned(), "C".to_owned()),
+            ("LANG".to_owned(), "C".to_owned()),
+        ]);
+        PlannedCommand::new(argv, "Validar sesión de administrador (sudo)")
+            .with_env(env)
+            .with_working_directory(CommandDefaults::isolated_directory().map(ToOwned::to_owned))
+    }
+
+    /// Rewrites `[sudo, "-n", tool, ...]` to `[sudo, "-S", "-p", "", "--", tool, ...]` for
+    /// systems where `sudoers` disables credential caching (`timestamp_timeout=0`).
+    fn rewrite_sudo_stdin(command: &PlannedCommand) -> PlannedCommand {
+        let mut rewritten = command.clone();
+        if command.argv.len() >= 3 {
+            let mut argv = Vec::with_capacity(command.argv.len() + 3);
+            argv.push(command.argv[0].clone());
+            argv.push("-S".to_owned());
+            argv.push("-p".to_owned());
+            argv.push(String::new());
+            argv.push("--".to_owned());
+            argv.extend_from_slice(&command.argv[2..]);
+            rewritten.argv = argv;
+        }
+        rewritten
+    }
+
+    /// Validates `sudo` authentication before any elevated step runs.
+    ///
+    /// Returns `Ok(None)` when `sudo -n` can run directly using the cached ticket (avoiding
+    /// ever piping the password to a child tool's stdin), or `Ok(Some(secret_line))` when the
+    /// password is valid but `sudoers` does not cache credentials (`timestamp_timeout=0`).
+    fn prepare_sudo(
+        &self,
+        sudo_bin: &str,
+        sudo_password: Option<&SecretText>,
+        token: &CancelToken,
+    ) -> Result<Option<SecretLine>, &'static str> {
+        let Some(secret) = sudo_password else {
+            let check = self.provider_runner.collect_with_stdin(
+                &Self::sudo_validate_command(sudo_bin, false),
+                None,
+                token,
+            );
+            if check.succeeded() {
+                return Ok(None);
+            }
+            return Err(SUDO_AUTH_REQUIRED_ERROR);
+        };
+        if secret.is_empty() {
+            return Err(SUDO_AUTH_FAILED_ERROR);
+        }
+        let line = SecretLine::from_secret(secret);
+        let validated = self.provider_runner.collect_with_stdin(
+            &Self::sudo_validate_command(sudo_bin, true),
+            Some(line.as_bytes()),
+            token,
+        );
+        if !validated.succeeded() {
+            return Err(SUDO_AUTH_FAILED_ERROR);
+        }
+        // Probe whether `sudo` cached the ticket for this engine process. If so, every
+        // `sudo -n <tool>` step runs with `Stdio::null()` so the password never touches a
+        // child tool's stdin. Otherwise fall back to per-step `sudo -S -p "" --`.
+        let cached = self.provider_runner.collect_with_stdin(
+            &Self::sudo_validate_command(sudo_bin, false),
+            None,
+            token,
+        );
+        if cached.succeeded() {
+            Ok(None)
+        } else {
+            Ok(Some(line))
+        }
+    }
+
     fn run_execute(
         &self,
         id: u64,
         action: &Action,
         expected_commands: &[String],
         dry_run: bool,
+        sudo_password: Option<SecretText>,
         token: &CancelToken,
     ) {
         let plan = match self.plan_action(action) {
@@ -745,6 +897,39 @@ impl EngineServer {
                 return;
             }
         }
+
+        let per_step_sudo_secret = if dry_run {
+            None
+        } else if let Some(sudo_bin) = plan
+            .steps
+            .iter()
+            .filter(|step| step.executor == Executor::Provider)
+            .find_map(|step| Self::sudo_binary(&step.command))
+            .map(ToOwned::to_owned)
+        {
+            match self.prepare_sudo(&sudo_bin, sudo_password.as_ref(), token) {
+                Ok(secret) => secret,
+                Err(_) if token.is_cancelled() => {
+                    self.emit(
+                        Some(id),
+                        EventBody::OpFinished {
+                            succeeded: false,
+                            cancelled: true,
+                            summary: format!("0/{} completados", plan.steps.len()),
+                        },
+                    );
+                    return;
+                }
+                Err(message) => {
+                    self.fail(Some(id), message);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // Zero and release the request password immediately once pre-flight validation ends.
+        drop(sudo_password);
 
         let total = plan.steps.len();
         let mut completed = 0_usize;
@@ -783,7 +968,10 @@ impl EngineServer {
                     Executor::Provider => self.provider_runner.as_ref(),
                     Executor::Shell => self.shell_runner.as_ref(),
                 };
-                runner.run_streaming(&step.command, token, &mut |event| match event {
+                let use_per_step_stdin = per_step_sudo_secret.is_some()
+                    && step.executor == Executor::Provider
+                    && Self::sudo_binary(&step.command).is_some();
+                let mut forward = |event| match event {
                     OperationEvent::Started => {}
                     OperationEvent::Stdout(text) => {
                         if let Some(progress) = ProgressParser::parse(&text) {
@@ -813,7 +1001,14 @@ impl EngineServer {
                     }
                     OperationEvent::Finished(code) => exit_code = Some(code),
                     OperationEvent::Failed(message) => failure = Some(message),
-                });
+                };
+                if use_per_step_stdin {
+                    let rewritten = Self::rewrite_sudo_stdin(&step.command);
+                    let stdin_bytes = per_step_sudo_secret.as_ref().map(SecretLine::as_bytes);
+                    runner.run_streaming_with_stdin(&rewritten, stdin_bytes, token, &mut forward);
+                } else {
+                    runner.run_streaming(&step.command, token, &mut forward);
+                }
             }
 
             let succeeded = failure.is_none() && exit_code == Some(0);

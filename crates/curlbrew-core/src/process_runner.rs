@@ -15,7 +15,7 @@ use crate::command::{
 use crate::locator::BinaryLocator;
 use nix::pty::{Winsize, openpty};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -168,10 +168,30 @@ impl ProcessCommandRunner {
     }
 }
 
+/// Sensitive stdin buffer that zeroes its bytes when dropped (without `unsafe`).
+struct ZeroizingBytes(Vec<u8>);
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        self.0.clear();
+    }
+}
+
 impl CommandRunning for ProcessCommandRunner {
     fn run_streaming(
         &self,
         command: &PlannedCommand,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(OperationEvent),
+    ) {
+        self.run_streaming_with_stdin(command, None, cancel, on_event);
+    }
+
+    fn run_streaming_with_stdin(
+        &self,
+        command: &PlannedCommand,
+        stdin: Option<&[u8]>,
         cancel: &CancelToken,
         on_event: &mut dyn FnMut(OperationEvent),
     ) {
@@ -214,7 +234,12 @@ impl CommandRunning for ProcessCommandRunner {
             }
             builder.current_dir(directory);
         }
-        builder.stdin(Stdio::null());
+        let secret_stdin = stdin.map(|bytes| ZeroizingBytes(bytes.to_vec()));
+        if secret_stdin.is_some() {
+            builder.stdin(Stdio::piped());
+        } else {
+            builder.stdin(Stdio::null());
+        }
         builder.stderr(Stdio::piped());
 
         // A PTY keeps progress bars live; when openpty fails we degrade to a plain pipe.
@@ -259,6 +284,14 @@ impl CommandRunning for ProcessCommandRunner {
         // closes the parent's copy (as Swift does right after `process.run()`); otherwise
         // the master read never sees EOF/EIO once the child exits.
         drop(builder);
+        if let (Some(mut child_stdin), Some(payload)) = (child.stdin.take(), secret_stdin) {
+            let _ = std::thread::spawn(move || {
+                let _ = child_stdin.write_all(&payload.0);
+                let _ = child_stdin.flush();
+                drop(child_stdin);
+                drop(payload);
+            });
+        }
         let stdout: Box<dyn Read + Send> = match master {
             Some(file) => Box::new(file),
             None => Box::new(child.stdout.take().expect("stdout was piped")),

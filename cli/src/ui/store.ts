@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
     emptyScanSnapshot,
+    isSudoAuthFailedError,
+    isSudoAuthRequiredError,
+    planNeedsSudo,
     type ActionSpec,
     type BackendClient,
     type CurlInstallerStatus,
@@ -84,6 +87,15 @@ export interface InstallModal {
     error: string | null;
 }
 
+export interface PasswordModal {
+    action: ActionSpec;
+    plan: PlanResult;
+    title: string;
+    value: string;
+    busy: boolean;
+    error: string | null;
+}
+
 export interface Confirm {
     /** Key that must be pressed again to fire, e.g. "u:homebrew\tformula\tjq". */
     key: string;
@@ -117,6 +129,7 @@ export interface StoreState {
     kindFilter: KindFilter;
     details: Record<string, PackageDetails | "pending" | { error: string }>;
     installModal: InstallModal | null;
+    passwordModal: PasswordModal | null;
     confirm: Confirm | null;
     running: RunningOp | null;
     active: SectionId | null;
@@ -258,6 +271,7 @@ export class Store {
         kindFilter: "all",
         details: {},
         installModal: null,
+        passwordModal: null,
         confirm: null,
         running: null,
         active: null,
@@ -339,6 +353,7 @@ export class Store {
             lastError: null,
             note: null,
             installModal: null,
+            passwordModal: null,
         });
         let handle: ScanHandle | null = null;
         handle = this.backend.scan((event) => {
@@ -931,14 +946,51 @@ export class Store {
         }
     }
 
+    // ---- sudo password modal --------------------------------------------------
+
+    typePassword(value: string) {
+        const modal = this.state.passwordModal;
+        if (!modal || modal.busy) return;
+        this.set({ passwordModal: { ...modal, value, error: null } });
+    }
+
+    cancelPassword() {
+        const modal = this.state.passwordModal;
+        if (!modal) return;
+        if (this.state.running) this.executeHandle?.cancel();
+        this.set({ passwordModal: null, note: "Autenticación cancelada." });
+    }
+
+    async submitPassword() {
+        const modal = this.state.passwordModal;
+        if (!modal || modal.busy || this.state.running) return;
+        if (modal.value.length === 0) {
+            this.set({
+                passwordModal: { ...modal, error: "Escribe tu contraseña de administrador." },
+            });
+            return;
+        }
+        const secret = modal.value;
+        // Clear the secret from React/store state immediately before handing it to the engine.
+        this.set({
+            passwordModal: { ...modal, value: "", busy: true, error: null },
+        });
+        await this.run(modal.action, modal.plan, modal.title, secret);
+    }
+
     // ---- execution ------------------------------------------------------------
 
-    private async run(action: ActionSpec, plan: PlanResult, title: string) {
+    private async run(action: ActionSpec, plan: PlanResult, title: string, sudoPassword?: string) {
         if (this.state.running) return;
         const expected = plan.commands.map((c) => c.display);
         const sec = actionSection(action);
         const color = sectionColor(sec);
         const errorLines: string[] = [];
+        const previousLogs = this.state.logs;
+        const previousLogOpen = this.state.logOpen;
+        const deferLogsUntilStart = planNeedsSudo(plan) && !this.options.dryRun;
+        let stepsStarted = 0;
+
         this.set({
             running: {
                 title: plan.title || title,
@@ -952,10 +1004,32 @@ export class Store {
             confirm: null,
             lastError: null,
             note: null,
-            logOpen: true,
-            logs: expected.map((cmd) => ({ text: `$ ${cmd}`, is_error: false })),
+            ...(deferLogsUntilStart
+                ? {}
+                : {
+                      logOpen: true,
+                      logs: expected.map((cmd) => ({ text: `$ ${cmd}`, is_error: false })),
+                  }),
         });
-        const handle = this.backend.execute(action, expected, this.options.dryRun, (event) => this.onOpEvent(event, errorLines));
+        const handle = this.backend.execute(
+            action,
+            expected,
+            this.options.dryRun,
+            (event) => {
+                if (event.event === "op_started") {
+                    stepsStarted += 1;
+                    if (stepsStarted === 1 && deferLogsUntilStart) {
+                        this.set({
+                            passwordModal: null,
+                            logOpen: true,
+                            logs: expected.map((cmd) => ({ text: `$ ${cmd}`, is_error: false })),
+                        });
+                    }
+                }
+                this.onOpEvent(event, errorLines, deferLogsUntilStart && stepsStarted === 0);
+            },
+            sudoPassword,
+        );
         this.executeHandle = handle;
         let outcome: { succeeded: boolean; cancelled: boolean; summary: string };
         try {
@@ -967,7 +1041,10 @@ export class Store {
         if (this.state.active !== null || this.state.running !== null) this.set({ running: null, active: null });
 
         if (outcome.succeeded && !outcome.cancelled) {
-            this.set({ completedCount: this.state.completedCount + Math.max(1, plan.commands.length) });
+            this.set({
+                passwordModal: null,
+                completedCount: this.state.completedCount + Math.max(1, plan.commands.length),
+            });
             this.onBurst?.(GREEN_RGB, 1);
             if (this.options.dryRun) {
                 this.set({ note: "Simulación (--dry-run): no se ejecutó nada." });
@@ -984,10 +1061,49 @@ export class Store {
                 this.rescan();
             }
         } else if (outcome.cancelled) {
-            this.set({ note: "Operación cancelada." });
+            this.set({ passwordModal: null, note: "Operación cancelada." });
         } else {
             const fullError = errorLines.length > 0 ? errorLines.join("\n") : outcome.summary || `${title} falló.`;
+            if (stepsStarted === 0 && sudoPassword === undefined && isSudoAuthRequiredError(fullError)) {
+                this.set({
+                    logs: previousLogs,
+                    logOpen: previousLogOpen,
+                    lastError: null,
+                    note: null,
+                    passwordModal: {
+                        action,
+                        plan,
+                        title: plan.title || title,
+                        value: "",
+                        busy: false,
+                        error: null,
+                    },
+                });
+                return;
+            }
+            if (
+                stepsStarted === 0 &&
+                sudoPassword !== undefined &&
+                (isSudoAuthFailedError(fullError) || isSudoAuthRequiredError(fullError))
+            ) {
+                this.set({
+                    logs: previousLogs,
+                    logOpen: previousLogOpen,
+                    lastError: null,
+                    note: null,
+                    passwordModal: {
+                        action,
+                        plan,
+                        title: plan.title || title,
+                        value: "",
+                        busy: false,
+                        error: "Contraseña incorrecta. Inténtalo de nuevo.",
+                    },
+                });
+                return;
+            }
             this.set({
+                passwordModal: null,
                 lastError: {
                     title: `${title} falló`,
                     message: fullError,
@@ -999,7 +1115,7 @@ export class Store {
         }
     }
 
-    private onOpEvent(event: EngineEvent, errorLines: string[]) {
+    private onOpEvent(event: EngineEvent, errorLines: string[], suppressAuthErrorLog = false) {
         const running = this.state.running;
         switch (event.event) {
             case "op_started":
@@ -1037,7 +1153,14 @@ export class Store {
                 break;
             case "error":
                 errorLines.push(event.message);
-                this.pushLog(event.message, true);
+                if (
+                    !(
+                        suppressAuthErrorLog &&
+                        (isSudoAuthRequiredError(event.message) || isSudoAuthFailedError(event.message))
+                    )
+                ) {
+                    this.pushLog(event.message, true);
+                }
                 break;
             default:
                 break;

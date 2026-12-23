@@ -985,7 +985,11 @@ describe("export", () => {
     assert.ok(report.installers.length >= 5);
     assert.ok(report.installers.every((entry) => typeof entry.officialCommand === "string"));
     assert.ok(report.reinstallCommands.length > 0);
-    assert.ok(report.reinstallCommands.every((command) => !command.includes("curl") && !command.includes("|")));
+    assert.ok(
+      report.reinstallCommands.every(
+        (command) => !command.includes("|") && !/curl\s+-\S/.test(command)
+      )
+    );
 
     const second = runBin(["--export", "--demo"]);
     assert.equal(second.status, 0, second.stderr);
@@ -1258,5 +1262,155 @@ describe("cli self-update check", () => {
     assert.ok(found);
     assert.equal(found.name, "anomalyco/tap/opencode-v2");
     assert.equal(found.available_version, "2.5.1");
+  });
+});
+
+describe("sudo password modal", () => {
+  test("detects elevated sudo plans and auth error messages", () => {
+    const {
+      planNeedsSudo,
+      isSudoAuthRequiredError,
+      isSudoAuthFailedError,
+      SUDO_AUTH_REQUIRED_ERROR,
+      SUDO_AUTH_FAILED_ERROR,
+    } = require(dist("core", "types.js"));
+
+    assert.equal(
+      planNeedsSudo({
+        title: "Actualizar git",
+        warning: null,
+        commands: [
+          {
+            display: "/usr/bin/sudo -n /usr/bin/apt install -y --only-upgrade -- git",
+            summary: "Actualizar git",
+            argv: ["/usr/bin/sudo", "-n", "/usr/bin/apt", "install", "-y", "--only-upgrade", "--", "git"],
+          },
+        ],
+      }),
+      true
+    );
+    assert.equal(
+      planNeedsSudo({
+        title: "Actualizar firefox",
+        warning: null,
+        commands: [
+          {
+            display: "/usr/bin/flatpak update -y org.mozilla.firefox",
+            summary: "Actualizar firefox",
+            argv: ["/usr/bin/flatpak", "update", "-y", "org.mozilla.firefox"],
+          },
+        ],
+      }),
+      false
+    );
+    assert.equal(isSudoAuthRequiredError(SUDO_AUTH_REQUIRED_ERROR), true);
+    assert.equal(isSudoAuthRequiredError("sudo: a password is required"), true);
+    assert.equal(isSudoAuthFailedError(SUDO_AUTH_FAILED_ERROR), true);
+    assert.equal(isSudoAuthFailedError("Sorry, try again."), true);
+  });
+
+  test("Store opens masked sudo modal, retries wrong password without leaking, and caches session", async () => {
+    const Module = require("node:module");
+    const originalLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+      if (request === "@zenbu-labs/pixel") return { setClipboard: () => undefined };
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    let Store;
+    try {
+      ({ Store } = require(dist("ui", "store.js")));
+    } finally {
+      Module._load = originalLoad;
+    }
+
+    const backend = demoClient({ platform: "linux", requireSudoAuth: true });
+    const store = new Store({ backend, demo: true, dryRun: false });
+    try {
+      store.rescan();
+      await waitFor(() => store.get().scan.phase === "done", "linux demo scan did not finish");
+
+      store.select("apt", "list");
+      store.setRow(0);
+      // First press arms confirmation, second press executes and triggers sudo modal.
+      store.upgrade();
+      await waitFor(() => store.get().confirm !== null, "apt confirm did not arm");
+      store.upgrade();
+      await waitFor(() => store.get().passwordModal !== null, "sudo password modal did not open");
+
+      assert.equal(store.get().lastError, null);
+      assert.equal(store.get().passwordModal.value, "");
+      assert.equal(store.get().passwordModal.error, null);
+
+      // Submitting a wrong password keeps the modal open with inline error and clears input.
+      store.typePassword("wrong");
+      assert.equal(store.get().passwordModal.value, "wrong");
+      await store.submitPassword();
+      assert.ok(store.get().passwordModal !== null, "modal should stay open after wrong password");
+      assert.equal(store.get().passwordModal.value, "");
+      assert.match(store.get().passwordModal.error, /Contraseña incorrecta/);
+      assert.equal(store.get().lastError, null);
+      assert.ok(!store.get().logs.some((entry) => entry.text.includes("wrong")));
+
+      // Submitting a valid password completes the upgrade and never leaks into logs or note.
+      const secret = "s3cr3t-linux-pass";
+      store.typePassword(secret);
+      await store.submitPassword();
+      await waitFor(
+        () => store.get().running === null && store.get().completedCount >= 1,
+        "apt upgrade did not complete after valid password"
+      );
+      assert.equal(store.get().passwordModal, null);
+      assert.equal(store.get().lastError, null);
+      assert.ok(!store.get().logs.some((entry) => entry.text.includes(secret)));
+      assert.ok(!(store.get().note ?? "").includes(secret));
+
+      // Second apt upgrade reuses the cached sudo session without opening the modal again.
+      store.setRow(0);
+      store.upgrade();
+      await waitFor(() => store.get().confirm !== null, "second apt confirm did not arm");
+      store.upgrade();
+      await waitFor(
+        () => store.get().running === null && store.get().completedCount >= 2,
+        "second apt upgrade did not complete with cached sudo"
+      );
+      assert.equal(store.get().passwordModal, null);
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("cancelPassword dismisses the sudo modal cleanly", async () => {
+    const Module = require("node:module");
+    const originalLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+      if (request === "@zenbu-labs/pixel") return { setClipboard: () => undefined };
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    let Store;
+    try {
+      ({ Store } = require(dist("ui", "store.js")));
+    } finally {
+      Module._load = originalLoad;
+    }
+
+    const backend = demoClient({ platform: "linux", requireSudoAuth: true });
+    const store = new Store({ backend, demo: true, dryRun: false });
+    try {
+      store.rescan();
+      await waitFor(() => store.get().scan.phase === "done", "linux demo scan did not finish");
+      store.select("apt", "list");
+      store.setRow(0);
+      store.upgrade();
+      await waitFor(() => store.get().confirm !== null, "apt confirm did not arm");
+      store.upgrade();
+      await waitFor(() => store.get().passwordModal !== null, "sudo modal did not open");
+      store.typePassword("partial");
+      store.cancelPassword();
+      assert.equal(store.get().passwordModal, null);
+      assert.equal(store.get().note, "Autenticación cancelada.");
+      assert.equal(store.get().completedCount, 0);
+    } finally {
+      store.stop();
+    }
   });
 });

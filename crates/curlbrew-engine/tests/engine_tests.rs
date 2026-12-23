@@ -11,9 +11,11 @@ use curlbrew_core::{
 };
 use curlbrew_engine::protocol::{
     Action, CommandDto, Event, EventBody, InstallerDto, ProgressDto, ProviderSnapshotDto, Request,
-    SelectedPackageDto, UpgradeDto,
+    SecretText, SelectedPackageDto, UpgradeDto,
 };
-use curlbrew_engine::server::{EngineServer, EventSink, InstallerSource};
+use curlbrew_engine::server::{
+    EngineServer, EventSink, InstallerSource, SUDO_AUTH_FAILED_ERROR, SUDO_AUTH_REQUIRED_ERROR,
+};
 use curlbrew_providers::{
     AllowlistedShellRunner, CurlCatalog, CurlInstallerStatus, CurlPresence, HomebrewProvider,
 };
@@ -301,6 +303,17 @@ impl CommandRunning for SharedRunner {
     ) {
         self.0.run_streaming(command, cancel, on_event);
     }
+
+    fn run_streaming_with_stdin(
+        &self,
+        command: &PlannedCommand,
+        stdin: Option<&[u8]>,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(OperationEvent),
+    ) {
+        self.0
+            .run_streaming_with_stdin(command, stdin, cancel, on_event);
+    }
 }
 
 /// Runner that blocks until the cancel token fires, to exercise cancellation end to end.
@@ -424,13 +437,34 @@ impl Harness {
         expected_commands: Vec<String>,
         dry_run: bool,
     ) -> Vec<Event> {
+        self.execute_with_password(id, action, expected_commands, dry_run, None)
+    }
+
+    fn execute_with_password(
+        &self,
+        id: u64,
+        action: Action,
+        expected_commands: Vec<String>,
+        dry_run: bool,
+        sudo_password: Option<SecretText>,
+    ) -> Vec<Event> {
         self.clear();
-        self.server.handle(Request::Execute {
-            id,
-            action,
-            expected_commands,
-            dry_run,
-        });
+        let request = match sudo_password {
+            Some(sudo_password) => Request::ExecuteSudo {
+                id,
+                action,
+                expected_commands,
+                dry_run,
+                sudo_password,
+            },
+            None => Request::Execute {
+                id,
+                action,
+                expected_commands,
+                dry_run,
+            },
+        };
+        self.server.handle(request);
         self.wait_for(
             |events| {
                 events.iter().any(|event| {
@@ -798,7 +832,7 @@ fn plan_covers_every_action_kind() {
     assert!(warning.is_some());
     let install = CurlCatalog::plan(&magpie).expect("plan del instalador");
     assert_eq!(commands[0].display, install.display());
-    assert_eq!(commands[0].argv[0], "/bin/zsh");
+    assert_eq!(commands[0].argv[0], install.argv[0]);
     assert_eq!(commands[0].argv[1], "-lc");
     assert_eq!(commands[0].argv[2], magpie.command);
 
@@ -836,6 +870,7 @@ fn upgrade_all_executes_one_transaction_for_multiple_pacman_packages() {
     assert_eq!(commands[0].argv, pacman_argv());
     assert_eq!(commands[0].display, PACMAN_UPGRADE_DISPLAY);
 
+    runner.set(&["sudo", "-n", "-v"], Script::ok(""));
     runner.set(&pacman_argv(), Script::ok(""));
     let events = harness.execute(
         81,
@@ -847,7 +882,13 @@ fn upgrade_all_executes_one_transaction_for_multiple_pacman_packages() {
     assert!(succeeded);
     assert!(!cancelled);
     assert_eq!(summary, "1/1 completados");
-    assert_eq!(runner.ran(), vec![pacman_argv()]);
+    assert_eq!(
+        runner.ran(),
+        vec![
+            vec!["sudo".to_owned(), "-n".to_owned(), "-v".to_owned()],
+            pacman_argv()
+        ]
+    );
 }
 
 #[test]
@@ -900,6 +941,7 @@ fn upgrade_all_combines_per_package_and_transactional_steps_in_order() {
         vec!["/mock/homebrew upgrade jq", PACMAN_UPGRADE_DISPLAY]
     );
 
+    runner.set(&["sudo", "-n", "-v"], Script::ok(""));
     runner.set(&["/mock/homebrew", "upgrade", "jq"], Script::ok(""));
     runner.set(&pacman_argv(), Script::ok(""));
     let expected: Vec<String> = commands
@@ -914,6 +956,7 @@ fn upgrade_all_combines_per_package_and_transactional_steps_in_order() {
     assert_eq!(
         runner.ran(),
         vec![
+            vec!["sudo".to_owned(), "-n".to_owned(), "-v".to_owned()],
             vec![
                 "/mock/homebrew".to_owned(),
                 "upgrade".to_owned(),
@@ -1602,4 +1645,185 @@ fn tap_qualified_homebrew_upgrade_resolves_against_short_installed_name() {
     let (succeeded, cancelled, _) = finished(&events);
     assert!(succeeded);
     assert!(!cancelled);
+}
+
+#[test]
+fn secret_text_redacts_debug_output() {
+    let secret = SecretText::new("hunter2-super-secret");
+    let rendered = format!("{secret:?}");
+    assert!(!rendered.contains("hunter2"));
+    assert!(rendered.contains("REDACTED"));
+}
+
+#[test]
+fn sudo_execute_without_cached_ticket_prompts_before_spawning_step() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha"],
+        true,
+    ))]);
+    harness.scan();
+    runner.set(
+        &["sudo", "-n", "-v"],
+        Script::ok("")
+            .with_stderr("sudo: a password is required\n")
+            .with_exit_code(1),
+    );
+    runner.set(&pacman_argv(), Script::ok(""));
+
+    let action = Action::UpgradeAll {
+        provider: Some("pacman".to_owned()),
+    };
+    let events = harness.execute(
+        210,
+        action,
+        vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+        false,
+    );
+    assert_eq!(tags(&events), vec!["error"]);
+    assert!(matches!(
+        &events[0].body,
+        EventBody::Error { message } if message == SUDO_AUTH_REQUIRED_ERROR
+    ));
+    assert_eq!(
+        runner.ran(),
+        vec![vec!["sudo".to_owned(), "-n".to_owned(), "-v".to_owned()]]
+    );
+}
+
+#[test]
+fn sudo_execute_with_wrong_password_fails_without_spawning_or_leaking_secret() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha"],
+        true,
+    ))]);
+    harness.scan();
+    runner.set(
+        &["sudo", "-S", "-p", "", "-v"],
+        Script::ok("")
+            .with_stderr("Sorry, try again.\n")
+            .with_exit_code(1),
+    );
+    runner.set(&pacman_argv(), Script::ok(""));
+
+    let action = Action::UpgradeAll {
+        provider: Some("pacman".to_owned()),
+    };
+    let events = harness.execute_with_password(
+        211,
+        action,
+        vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+        false,
+        Some(SecretText::new("wrong-secret-xyz")),
+    );
+    assert_eq!(tags(&events), vec!["error"]);
+    assert!(matches!(
+        &events[0].body,
+        EventBody::Error { message } if message == SUDO_AUTH_FAILED_ERROR
+    ));
+    let wire = serde_json::to_string(&events).expect("serializar eventos");
+    assert!(!wire.contains("wrong-secret-xyz"));
+    let stdin_log = runner.received_stdin();
+    assert_eq!(stdin_log.len(), 1);
+    assert_eq!(
+        stdin_log[0].0,
+        vec!["sudo", "-S", "-p", "", "-v"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(stdin_log[0].1.as_deref(), Some(b"wrong-secret-xyz\n".as_slice()));
+}
+
+#[test]
+fn sudo_execute_with_valid_password_uses_cached_ticket_without_piping_to_tool() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha"],
+        true,
+    ))]);
+    harness.scan();
+    runner.set(&["sudo", "-S", "-p", "", "-v"], Script::ok(""));
+    runner.set(&["sudo", "-n", "-v"], Script::ok(""));
+    runner.set(&pacman_argv(), Script::ok("upgraded\n"));
+
+    let action = Action::UpgradeAll {
+        provider: Some("pacman".to_owned()),
+    };
+    let events = harness.execute_with_password(
+        212,
+        action,
+        vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+        false,
+        Some(SecretText::new("valid-pass-123")),
+    );
+    let (succeeded, cancelled, summary) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+    assert_eq!(summary, "1/1 completados");
+    let wire = serde_json::to_string(&events).expect("serializar eventos");
+    assert!(!wire.contains("valid-pass-123"));
+    let stdin_log = runner.received_stdin();
+    assert_eq!(stdin_log.len(), 3);
+    assert_eq!(stdin_log[0].1.as_deref(), Some(b"valid-pass-123\n".as_slice()));
+    assert_eq!(stdin_log[1].1, None);
+    assert_eq!(stdin_log[2].0, pacman_argv());
+    assert_eq!(stdin_log[2].1, None);
+}
+
+#[test]
+fn sudo_execute_falls_back_to_per_step_stdin_when_sudoers_does_not_cache() {
+    let (harness, runner) = Harness::scripted_with(vec![Box::new(provider_with_upgrades(
+        "pacman",
+        "Pacman",
+        &["alpha"],
+        true,
+    ))]);
+    harness.scan();
+    runner.set(&["sudo", "-S", "-p", "", "-v"], Script::ok(""));
+    runner.set(&["sudo", "-n", "-v"], Script::ok("").with_exit_code(1));
+    let rewritten_pacman: Vec<String> = [
+        "sudo",
+        "-S",
+        "-p",
+        "",
+        "--",
+        "pacman",
+        "-Syu",
+        "--noconfirm",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    runner.set(&rewritten_pacman, Script::ok("upgraded\n"));
+
+    let action = Action::UpgradeAll {
+        provider: Some("pacman".to_owned()),
+    };
+    let events = harness.execute_with_password(
+        213,
+        action,
+        vec![PACMAN_UPGRADE_DISPLAY.to_owned()],
+        false,
+        Some(SecretText::new("no-cache-pass")),
+    );
+    let (succeeded, cancelled, summary) = finished(&events);
+    assert!(succeeded);
+    assert!(!cancelled);
+    assert_eq!(summary, "1/1 completados");
+    let wire = serde_json::to_string(&events).expect("serializar eventos");
+    assert!(!wire.contains("no-cache-pass"));
+    // OpStarted still shows the exact confirmed command, never the rewritten stdin flag or secret.
+    assert!(events.iter().any(|event| matches!(
+        &event.body,
+        EventBody::OpStarted { display, .. } if display == PACMAN_UPGRADE_DISPLAY
+    )));
+    let stdin_log = runner.received_stdin();
+    assert_eq!(stdin_log.len(), 3);
+    assert_eq!(stdin_log[2].0, rewritten_pacman);
+    assert_eq!(stdin_log[2].1.as_deref(), Some(b"no-cache-pass\n".as_slice()));
 }

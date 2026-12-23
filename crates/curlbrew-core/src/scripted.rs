@@ -48,6 +48,7 @@ pub struct ScriptedRunner {
 struct ScriptedInner {
     scripts: HashMap<String, Script>,
     ran: Vec<Vec<String>>,
+    stdin_log: Vec<(Vec<String>, Option<Vec<u8>>)>,
 }
 
 impl ScriptedRunner {
@@ -62,6 +63,10 @@ impl ScriptedRunner {
 
     pub fn ran(&self) -> Vec<Vec<String>> {
         self.inner.lock().unwrap().ran.clone()
+    }
+
+    pub fn received_stdin(&self) -> Vec<(Vec<String>, Option<Vec<u8>>)> {
+        self.inner.lock().unwrap().stdin_log.clone()
     }
 
     fn key(argv: &[String]) -> String {
@@ -92,6 +97,16 @@ impl CommandRunning for ScriptedRunner {
     fn run_streaming(
         &self,
         command: &PlannedCommand,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(OperationEvent),
+    ) {
+        self.run_streaming_with_stdin(command, None, cancel, on_event);
+    }
+
+    fn run_streaming_with_stdin(
+        &self,
+        command: &PlannedCommand,
+        stdin: Option<&[u8]>,
         _cancel: &CancelToken,
         on_event: &mut dyn FnMut(OperationEvent),
     ) {
@@ -100,6 +115,9 @@ impl CommandRunning for ScriptedRunner {
         let script = {
             let mut inner = self.inner.lock().unwrap();
             inner.ran.push(command.argv.clone());
+            inner
+                .stdin_log
+                .push((command.argv.clone(), stdin.map(|bytes| bytes.to_vec())));
             inner
                 .scripts
                 .get(&key)

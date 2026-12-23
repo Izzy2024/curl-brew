@@ -217,6 +217,18 @@ fn empty_argv_fails_before_launch() {
 }
 
 #[test]
+fn run_streaming_with_stdin_pipes_bytes_and_closes_eof() {
+    let result = ProcessCommandRunner::new(false).collect_with_stdin(
+        &PlannedCommand::new(vec!["/bin/cat".into()], "cat"),
+        Some(b"secret-line\n"),
+        &CancelToken::new(),
+    );
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.failure, None);
+    assert_eq!(result.stdout, "secret-line\n");
+}
+
+#[test]
 fn newer_github_release_is_the_zip_from_this_repo() {
     let data = release_json("0.2.0", None, false);
     let release = AppUpdateFeed::release(data.as_bytes(), "0.1.0").expect("valid release");

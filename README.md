@@ -8,7 +8,7 @@ The idea comes from [BrewUI](https://github.com/Homebrew/brewui): a window for p
 
 The code is independent. BrewUI is AGPL and this project does not reuse its code.
 
-Curlbrew 1.3.0 is written in **Rust** with the interface rendered on the GPU by [Rune](https://github.com/anomalyco/rune). The whole workspace compiles with `#![forbid(unsafe_code)]`, and the command runner, ordering, progress parsing and update validation are plain, testable Rust with no shell in sight.
+Curlbrew 1.3.2 is written in **Rust** with the interface rendered on the GPU by [Rune](https://github.com/anomalyco/rune). The whole workspace compiles with `#![forbid(unsafe_code)]`, and the command runner, ordering, progress parsing and update validation are plain, testable Rust with no shell in sight.
 
 Further reading: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
@@ -76,7 +76,7 @@ curlbrew --export     # deterministic JSON manifest with inventory and safe rein
 
 ### System managers on Linux
 
-`apt`, `dnf` and `pacman` need root, so their commands are planned as `[sudo, "-n", …]` unless Curlbrew already runs as root (detected with `nix::unistd::Uid::effective()`, no `unsafe`). `-n` never prompts: an expired credential fails immediately and the CLI offers **`sudo -v`** as the first suggested command in the copyable error box — run it once, then press `u` again. `flatpak` never uses `sudo`: user installs go with `--user`, system installs open the polkit dialog.
+`apt`, `dnf` and `pacman` need root, so their commands are planned as `[sudo, "-n", …]` unless Curlbrew already runs as root (detected with `nix::unistd::Uid::effective()`, no `unsafe`). When `sudo` does not have an active cached ticket, the interactive CLI opens an **in-app masked password modal** (`••••••••`) before starting any step, validates the password via a private `stdin` pipe (`sudo -S -p "" -v` — never in `argv`, environment variables, disk or logs, and zeroed on drop), and reuses the cached `sudo` session for subsequent operations (falling back automatically to per-step `sudo -S -p "" --` if `sudoers` sets `timestamp_timeout=0`). Wrong passwords stay in the modal for an immediate retry. `flatpak` never uses `sudo`: user installs go with `--user`, system installs open the polkit dialog.
 
 Arch forbids partial upgrades, so `pacman` refuses to upgrade a single package; use **Update all**, which is always one `pacman -Syu --noconfirm`. apt, dnf, pacman and flatpak also collapse their whole batch into a single transaction.
 

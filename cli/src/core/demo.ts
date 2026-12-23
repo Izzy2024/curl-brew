@@ -13,21 +13,24 @@
  */
 
 import { PROVIDER_IDS } from "./categories";
-import type {
-  ActionSpec,
-  BackendClient,
-  CurlInstallerStatus,
-  DownloadProgress,
-  EngineEvent,
-  InstalledPackage,
-  PackageDetails,
-  PackageKind,
-  PackageUpgrade,
-  PlanResult,
-  PlannedCommandDto,
-  ProviderId,
-  ProviderSnapshot,
-  RemotePackage,
+import {
+  SUDO_AUTH_FAILED_ERROR,
+  SUDO_AUTH_REQUIRED_ERROR,
+  planNeedsSudo,
+  type ActionSpec,
+  type BackendClient,
+  type CurlInstallerStatus,
+  type DownloadProgress,
+  type EngineEvent,
+  type InstalledPackage,
+  type PackageDetails,
+  type PackageKind,
+  type PackageUpgrade,
+  type PlanResult,
+  type PlannedCommandDto,
+  type ProviderId,
+  type ProviderSnapshot,
+  type RemotePackage,
 } from "./types";
 
 /** Which made-up machine the demo simulates. */
@@ -36,6 +39,8 @@ export type DemoPlatform = "darwin" | "linux";
 /** Optional demo configuration; the platform defaults to the running one. */
 export interface DemoOptions {
   platform?: DemoPlatform;
+  /** When true, elevated `sudo -n` plans require a password on the first run (`"wrong"` fails). */
+  requireSudoAuth?: boolean;
 }
 
 const BREW = "/opt/homebrew/bin/brew";
@@ -1184,11 +1189,14 @@ function cloneState(state: DemoState): DemoState {
 
 class DemoClient implements BackendClient {
   private state: DemoState;
+  private readonly requireSudoAuth: boolean;
+  private sudoAuthenticated = false;
   private runners = new Set<Runner>();
   private closed = false;
 
   constructor(options: DemoOptions = {}) {
     this.state = createState(options.platform ?? defaultDemoPlatform());
+    this.requireSudoAuth = Boolean(options.requireSudoAuth);
   }
 
   scan(onEvent: (event: EngineEvent) => void): { cancel(): void; done: Promise<void> } {
@@ -1283,7 +1291,8 @@ class DemoClient implements BackendClient {
     action: ActionSpec,
     expectedCommands: string[],
     dryRun: boolean,
-    onEvent: (event: EngineEvent) => void
+    onEvent: (event: EngineEvent) => void,
+    sudoPassword?: string
   ): { cancel(): void; done: Promise<{ succeeded: boolean; cancelled: boolean; summary: string }> } {
     const runner = this.track(makeRunner());
     const emit = (event: EngineEvent) => {
@@ -1312,6 +1321,20 @@ class DemoClient implements BackendClient {
             : "el paquete no existe o el comando no coincide";
         emit({ event: "error", message });
         return { succeeded: false, cancelled: false, summary: message };
+      }
+
+      if (this.requireSudoAuth && !dryRun && planNeedsSudo(plan) && !this.sudoAuthenticated) {
+        if (!sudoPassword) {
+          this.runners.delete(runner);
+          emit({ event: "error", message: SUDO_AUTH_REQUIRED_ERROR });
+          return { succeeded: false, cancelled: false, summary: SUDO_AUTH_REQUIRED_ERROR };
+        }
+        if (sudoPassword === "wrong") {
+          this.runners.delete(runner);
+          emit({ event: "error", message: SUDO_AUTH_FAILED_ERROR });
+          return { succeeded: false, cancelled: false, summary: SUDO_AUTH_FAILED_ERROR };
+        }
+        this.sudoAuthenticated = true;
       }
 
       const total = plan.commands.length;

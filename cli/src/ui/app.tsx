@@ -799,6 +799,88 @@ function FilterBar({ state, store, fs }: Ctx) {
     );
 }
 
+// ---- sudo password overlay ---------------------------------------------------
+
+function PasswordView({ state, store, fs }: Ctx) {
+    const modal = state.passwordModal;
+    if (!modal) return null;
+    const cmds = modal.plan.commands;
+    const masked = "•".repeat(modal.value.length);
+    return (
+        <Box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0, gap: fs * 0.45, margin: { top: fs * 0.35 } }}>
+            <Box
+                style={{
+                    flexDirection: "column",
+                    gap: fs * 0.4,
+                    padding: { top: fs * 0.7, bottom: fs * 0.7, left: fs * 0.9, right: fs * 0.9 },
+                    background: [24, 20, 14, 245],
+                    cornerRadius: 4,
+                    flexShrink: 0,
+                }}
+            >
+                <Box style={{ alignItems: "center", gap: ch(fs, 1.5) }}>
+                    <T fs={fs} color={AMBER} bold>
+                        sudo
+                    </T>
+                    <T fs={fs} color={FG} bold>
+                        Autenticación de administrador
+                    </T>
+                </Box>
+                <T fs={fs} color={INACTIVE} style={{ wrap: true, flexShrink: 1 }}>
+                    {modal.title}
+                </T>
+                <Box style={{ flexDirection: "column", gap: fs * 0.15 }}>
+                    {cmds.map((cmd, idx) => (
+                        <T key={idx} fs={fs} color={MUTED} style={{ wrap: true, flexShrink: 1 }}>
+                            {`${idx + 1}. ${cmd.display}`}
+                        </T>
+                    ))}
+                </Box>
+                <Box
+                    style={{
+                        alignItems: "center",
+                        gap: ch(fs, 1),
+                        margin: { top: fs * 0.25 },
+                        padding: { top: fs * 0.4, bottom: fs * 0.4, left: fs * 0.7, right: fs * 0.7 },
+                        background: [12, 12, 14, 255],
+                        cornerRadius: 4,
+                    }}
+                >
+                    <T fs={fs} color={AMBER} bold style={{ width: ch(fs, 12) }}>
+                        Contraseña:
+                    </T>
+                    {modal.busy ? (
+                        <T fs={fs} color={AMBER}>
+                            verificando con sudo…
+                        </T>
+                    ) : (
+                        <Fragment>
+                            <T fs={fs} color={masked.length > 0 ? FG : FAINT} style={{ flexShrink: 1, ellipsis: true }}>
+                                {masked.length > 0 ? masked : "escribe tu contraseña y pulsa Enter"}
+                            </T>
+                            <T fs={fs} color={GREEN}>
+                                _
+                            </T>
+                        </Fragment>
+                    )}
+                </Box>
+                {modal.error ? (
+                    <T fs={fs} color={RED} style={{ wrap: true, flexShrink: 1 }}>
+                        {modal.error}
+                    </T>
+                ) : null}
+                <T fs={fs} color={FAINT} style={{ wrap: true, flexShrink: 1 }}>
+                    Se envía a sudo por tubería privada; no se guarda ni aparece en los registros.
+                </T>
+                <Box style={{ gap: fs * 1.4, margin: { top: fs * 0.2 } }}>
+                    <Hint fs={fs} k="enter" label="confirmar" keyColor={GREEN} color={FG} onClick={() => void store.submitPassword()} />
+                    <Hint fs={fs} k="esc" label="cancelar" keyColor={MUTED} color={FAINT} onClick={() => store.cancelPassword()} />
+                </Box>
+            </Box>
+        </Box>
+    );
+}
+
 // ---- install overlay ---------------------------------------------------------
 
 function InstallView(ctx: Ctx) {
@@ -1254,7 +1336,9 @@ function MainPane(ctx: Ctx) {
             <BatchConfirmBox {...ctx} />
             <ErrorBox {...ctx} />
             {state.filterMode || state.filter.length > 0 ? <FilterBar {...ctx} /> : null}
-            {state.installModal ? (
+            {state.passwordModal ? (
+                <PasswordView {...ctx} />
+            ) : state.installModal ? (
                 <InstallView {...ctx} />
             ) : (
                 <Fragment>
@@ -1300,7 +1384,9 @@ function MainPane(ctx: Ctx) {
 
 function BottomLine({ state, fs }: Ctx) {
     let keys: [string, string][];
-    if (state.filterMode) {
+    if (state.passwordModal) {
+        keys = [["enter", "confirmar"], ["esc", "cancelar"]];
+    } else if (state.filterMode) {
         keys = [["esc", "cancelar"], ["enter", "filtrar"]];
     } else if (state.installModal) {
         keys = [["enter", "buscar / instalar"], ["↑↓", "elegir"], ["esc", "cerrar"]];

@@ -8,7 +8,7 @@ La idea es la de [BrewUI](https://github.com/Homebrew/brewui): una ventana para 
 
 El código es independiente. BrewUI es AGPL y este proyecto no reutiliza su código.
 
-Curlbrew 1.3.0 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
+Curlbrew 1.3.2 está escrito en **Rust** con la interfaz renderizada por GPU mediante [Rune](https://github.com/anomalyco/rune). Todo el workspace compila con `#![forbid(unsafe_code)]`, y el ejecutor de comandos, el ordenado, el parser de progreso y la validación de actualizaciones son Rust puro y comprobable, sin ningún shell de por medio.
 
 Más documentación: [DOCUMENTATION.md](DOCUMENTATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
@@ -76,7 +76,7 @@ curlbrew --export     # manifiesto JSON determinista con inventario y comandos d
 
 ### Gestores del sistema en Linux
 
-`apt`, `dnf` y `pacman` necesitan root, así que sus comandos se planifican como `[sudo, "-n", …]` salvo que Curlbrew ya corra como root (se detecta con `nix::unistd::Uid::effective()`, sin `unsafe`). `-n` nunca pregunta: si la credencial caducó, el fallo es inmediato y el CLI ofrece **`sudo -v`** como primer comando sugerido en la caja de error copiable — ejecútalo una vez y vuelve a pulsar `u`. `flatpak` nunca usa `sudo`: las instalaciones de usuario van con `--user` y las de sistema abren el diálogo de polkit.
+`apt`, `dnf` y `pacman` necesitan root, así que sus comandos se planifican como `[sudo, "-n", …]` salvo que Curlbrew ya corra como root (se detecta con `nix::unistd::Uid::effective()`, sin `unsafe`). Cuando `sudo` no tiene un ticket activo en caché, el CLI interactivo abre automáticamente una **ventana de contraseña enmascarada** (`••••••••`) dentro de la app antes de iniciar ningún paso, valida la clave por una tubería `stdin` privada (`sudo -S -p "" -v`, nunca en `argv`, entorno, disco ni registros, y limpiada de memoria al soltarla) y aprovecha la sesión en caché para las operaciones siguientes (con respaldo automático a `sudo -S -p "" --` por paso si `sudoers` tiene `timestamp_timeout=0`). Si la contraseña es incorrecta, permite reintentar al instante sin cerrar el modal. `flatpak` nunca usa `sudo`: las instalaciones de usuario van con `--user` y las de sistema abren el diálogo de polkit.
 
 Arch prohíbe las actualizaciones parciales, así que `pacman` se niega a actualizar un solo paquete; usa **Actualizar todo**, que siempre es un único `pacman -Syu --noconfirm`. apt, dnf, pacman y flatpak además convierten todo el lote en una sola transacción.
 

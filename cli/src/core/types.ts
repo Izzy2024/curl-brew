@@ -274,7 +274,8 @@ export interface BackendClient {
     action: ActionSpec,
     expectedCommands: string[],
     dryRun: boolean,
-    onEvent: (event: EngineEvent) => void
+    onEvent: (event: EngineEvent) => void,
+    sudoPassword?: string
   ): { cancel(): void; done: Promise<{ succeeded: boolean; cancelled: boolean; summary: string }> };
   close(): void;
 }
@@ -299,4 +300,43 @@ export function indexUpgrades(items: readonly PackageUpgrade[]): Record<string, 
   const indexed: Record<string, PackageUpgrade> = {};
   for (const item of items) indexed[item.id] = item;
   return indexed;
+}
+
+/** Engine error emitted when a `sudo` plan needs a password before any step starts. */
+export const SUDO_AUTH_REQUIRED_ERROR =
+  "Se requiere contraseña de administrador (sudo). Ejecuta «sudo -v» en tu terminal o introduce tu contraseña en Curlbrew.";
+
+/** Engine error emitted when `sudo -S -v` rejects the entered password. */
+export const SUDO_AUTH_FAILED_ERROR = "Contraseña de administrador incorrecta (sudo).";
+
+/** True when any planned command uses `sudo -n` elevation. */
+export function planNeedsSudo(plan: PlanResult): boolean {
+  return plan.commands.some(
+    (cmd) =>
+      cmd.argv.length >= 3 &&
+      (cmd.argv[0] === "sudo" || cmd.argv[0].endsWith("/sudo")) &&
+      cmd.argv[1] === "-n"
+  );
+}
+
+/** True when an engine/sudo error means a password must be prompted. */
+export function isSudoAuthRequiredError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("se requiere contraseña de administrador (sudo)") ||
+    lower.includes("sudo: a password is required") ||
+    lower.includes("a terminal is required to read the password") ||
+    lower.includes("sudo: se requiere una contraseña")
+  );
+}
+
+/** True when `sudo` rejected the password the user entered. */
+export function isSudoAuthFailedError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("contraseña de administrador incorrecta (sudo)") ||
+    lower.includes("incorrect password attempt") ||
+    lower.includes("sorry, try again") ||
+    lower.includes("intento de contraseña incorrecto")
+  );
 }

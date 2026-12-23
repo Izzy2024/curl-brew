@@ -182,7 +182,8 @@ class EngineClient implements BackendClient {
     action: ActionSpec,
     expectedCommands: string[],
     dryRun: boolean,
-    onEvent: (event: EngineEvent) => void
+    onEvent: (event: EngineEvent) => void,
+    sudoPassword?: string
   ): { cancel(): void; done: Promise<{ succeeded: boolean; cancelled: boolean; summary: string }> } {
     let result = { succeeded: false, cancelled: false, summary: "" };
     // The engine reports a refused execute (mismatched or empty plan) as a single
@@ -199,8 +200,23 @@ class EngineClient implements BackendClient {
       }
       onEvent(event);
     };
+    const hasPassword = typeof sudoPassword === "string" && sudoPassword.length > 0;
+    const payload: Record<string, unknown> = hasPassword
+      ? {
+          op: "execute_sudo",
+          action,
+          expected_commands: expectedCommands,
+          dry_run: dryRun,
+          sudo_password: sudoPassword,
+        }
+      : {
+          op: "execute",
+          action,
+          expected_commands: expectedCommands,
+          dry_run: dryRun,
+        };
     return this.stream(
-      { op: "execute", action, expected_commands: expectedCommands, dry_run: dryRun },
+      payload,
       forward,
       (event) => event.event === "op_finished",
       () => result
